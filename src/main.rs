@@ -6,15 +6,13 @@ use std::error::Error;
 use std::sync::Arc;
 
 use pty::{PtySession, UserEvent};
+use render::Renderer;
 use terminal::Terminal;
 use winit::dpi::{PhysicalSize, Size};
 use winit::event::{ElementState, Event, WindowEvent};
 use winit::event_loop::{ControlFlow, EventLoopBuilder};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::WindowBuilder;
-
-const CELL_WIDTH: u32 = 8;
-const CELL_HEIGHT: u32 = 8;
 
 fn main() -> Result<(), Box<dyn Error>> {
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build()?;
@@ -28,9 +26,11 @@ fn main() -> Result<(), Box<dyn Error>> {
     let context = softbuffer::Context::new(window.clone())?;
     let mut surface = softbuffer::Surface::new(&context, window.clone())?;
 
+    let mut renderer = Renderer::new();
+    let cell_size = renderer.cell_size();
     let proxy = event_loop.create_proxy();
     let initial_size = window.inner_size();
-    let (cols, rows) = grid_size(initial_size);
+    let (cols, rows) = grid_size(initial_size, cell_size);
     let mut terminal = Terminal::new(cols, rows);
     let mut session = PtySession::new(cols as u16, rows as u16, proxy)?;
     let mut modifiers = ModifiersState::empty();
@@ -48,7 +48,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                 WindowEvent::CloseRequested => target.exit(),
                 WindowEvent::Resized(size) => {
                     if size.width > 0 && size.height > 0 {
-                        let (cols, rows) = grid_size(size);
+                        let (cols, rows) = grid_size(size, cell_size);
                         terminal.resize(cols, rows);
                         if let Err(error) = session.resize(cols as u16, rows as u16, size) {
                             eprintln!("Could not resize PTY: {error}");
@@ -71,7 +71,8 @@ fn main() -> Result<(), Box<dyn Error>> {
                     }
                 }
                 WindowEvent::RedrawRequested => {
-                    if let Err(error) = render::draw(&mut surface, &terminal, window.inner_size()) {
+                    if let Err(error) = renderer.draw(&mut surface, &terminal, window.inner_size())
+                    {
                         eprintln!("Could not render terminal: {error}");
                         target.exit();
                     }
@@ -85,10 +86,10 @@ fn main() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-fn grid_size(size: PhysicalSize<u32>) -> (usize, usize) {
+fn grid_size(size: PhysicalSize<u32>, cell_size: (u32, u32)) -> (usize, usize) {
     (
-        (size.width / CELL_WIDTH).max(1) as usize,
-        (size.height / CELL_HEIGHT).max(1) as usize,
+        (size.width / cell_size.0).max(1) as usize,
+        (size.height / cell_size.1).max(1) as usize,
     )
 }
 
