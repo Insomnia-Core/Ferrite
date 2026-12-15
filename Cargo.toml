@@ -1,0 +1,13 @@
+[package]
+name = "termite"
+version = "0.1.0"
+edition = "2021"
+description = "A small Rust-based graphical terminal emulator"
+license = "MIT"
+
+[dependencies]
+font8x8 = "0.3"
+portable-pty = "0.9"
+softbuffer = "0.4"
+vte = "0.13"
+winit = "0.29"
