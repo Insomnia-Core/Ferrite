@@ -25,16 +25,18 @@ use winit::event::{ElementState, Event, MouseButton, MouseScrollDelta, WindowEve
 use winit::event_loop::{ControlFlow, EventLoopBuilder};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
-use winit::window::{CursorIcon, Fullscreen, WindowBuilder};
+use winit::window::{CursorIcon, Fullscreen, Icon, WindowBuilder};
 
 fn main() -> Result<(), Box<dyn Error>> {
     let fonts = discover_fonts();
     let mut settings = Settings::load(&fonts);
 
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build()?;
+    let app_icon = Icon::from_rgba(include_bytes!("../assets/app-icon.rgba").to_vec(), 256, 256)?;
     let window = Arc::new(
         WindowBuilder::new()
             .with_title("Ferrite")
+            .with_window_icon(Some(app_icon))
             .with_decorations(false)
             .with_transparent(TRANSPARENT)
             .with_inner_size(Size::Physical(PhysicalSize::new(
