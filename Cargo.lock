@@ -1272,9 +1272,14 @@ name = "termite"
 version = "0.1.0"
 dependencies = [
  "fontdue",
+ "memmap2",
  "portable-pty",
+ "raw-window-handle",
+ "rustix 1.1.6",
  "softbuffer",
  "vte",
+ "wayland-backend",
+ "wayland-client",
  "winit",
 ]
 

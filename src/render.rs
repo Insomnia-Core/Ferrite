@@ -1,13 +1,11 @@
 use std::collections::HashMap;
-use std::num::NonZeroU32;
-use std::sync::Arc;
+use std::error::Error;
 use std::time::Instant;
 
 use fontdue::{Font, FontSettings, Metrics};
-use softbuffer::Surface;
 use winit::dpi::PhysicalSize;
-use winit::window::Window;
 
+use crate::surface::WindowSurface;
 use crate::terminal::{Cell, Terminal};
 use crate::window_chrome::{
     ChromeButton, WindowChrome, CONTENT_PADDING, CONTENT_TOP, CORNER_RADIUS, ROUNDED_CORNERS,
@@ -15,6 +13,8 @@ use crate::window_chrome::{
 
 const FONT_SIZE: f32 = 20.0;
 const BACKGROUND: u32 = 0x101014;
+const WINDOW_BORDER: u32 = 0x2e303a;
+const BUTTON_CORNER_RADIUS: u32 = 8;
 
 struct Glyph {
     metrics: Metrics,
@@ -57,90 +57,107 @@ impl Renderer {
         (self.cell_width as u32, self.cell_height as u32)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn draw(
         &mut self,
-        surface: &mut Surface<Arc<Window>, Arc<Window>>,
+        surface: &mut WindowSurface,
         terminal: &Terminal,
         size: PhysicalSize<u32>,
         chrome: &WindowChrome,
         now: Instant,
         maximized: bool,
-    ) -> Result<(), softbuffer::SoftBufferError> {
+        corner_radius: u32,
+    ) -> Result<(), Box<dyn Error>> {
         let width = size.width.max(1);
         let height = size.height.max(1);
-        surface.resize(
-            NonZeroU32::new(width).expect("width was clamped to at least one"),
-            NonZeroU32::new(height).expect("height was clamped to at least one"),
-        )?;
+        surface.draw(
+            width,
+            height,
+            |pixels, pixel_width, pixel_height, supports_alpha| {
+                let cell_width = self.cell_width;
+                let cell_height = self.cell_height;
+                let baseline = self.baseline;
+                let cursor = terminal.cursor();
+                pixels.fill(opaque(BACKGROUND));
 
-        let mut buffer = surface.buffer_mut()?;
-        let pixel_width = buffer.width().get() as usize;
-        let pixel_height = buffer.height().get() as usize;
-        let cell_width = self.cell_width;
-        let cell_height = self.cell_height;
-        let baseline = self.baseline;
-        let cursor = terminal.cursor();
-        buffer.fill(BACKGROUND);
-        {
-            let mut canvas = Canvas {
-                pixels: &mut buffer,
-                width: pixel_width,
-                height: pixel_height,
-            };
-
-            for row in 0..terminal.rows() {
-                for col in 0..terminal.cols() {
-                    let cell = terminal.cell(col, row);
-                    let glyph = self.glyph(cell.ch);
-                    canvas.draw_cell(
-                        CellGeometry {
-                            left: CONTENT_PADDING as usize + col * cell_width,
-                            top: CONTENT_TOP as usize + row * cell_height,
-                            width: cell_width,
-                            height: cell_height,
-                            baseline,
-                        },
-                        cell,
-                        cursor == (col, row),
-                        glyph,
-                    );
+                for row in 0..terminal.rows() {
+                    for col in 0..terminal.cols() {
+                        let cell = terminal.cell(col, row);
+                        let glyph = self.glyph(cell.ch);
+                        let mut canvas = Canvas {
+                            pixels,
+                            width: pixel_width,
+                            height: pixel_height,
+                        };
+                        canvas.draw_cell(
+                            CellGeometry {
+                                left: CONTENT_PADDING as usize + col * cell_width,
+                                top: CONTENT_TOP as usize + row * cell_height,
+                                width: cell_width,
+                                height: cell_height,
+                                baseline,
+                            },
+                            cell,
+                            cursor == (col, row),
+                            glyph,
+                        );
+                    }
                 }
-            }
 
-            let opacity = chrome.opacity(now);
-            if opacity > 0.01 {
-                let hovered = chrome.hovered_button(size, now);
-                for rect in WindowChrome::button_rects(size) {
-                    let close_hovered =
-                        rect.button == ChromeButton::Close && hovered == Some(ChromeButton::Close);
-                    let background = if close_hovered { 0xc42b1c } else { 0x37383d };
-                    let alpha = (opacity * 224.0).round() as u8;
-                    canvas.fill_rounded_rect(rect, background, alpha, CORNER_RADIUS);
+                let opacity = chrome.opacity(now);
+                if opacity > 0.01 {
+                    let hovered = chrome.hovered_button(size, now);
+                    for rect in WindowChrome::button_rects(size) {
+                        let close_hovered = rect.button == ChromeButton::Close
+                            && hovered == Some(ChromeButton::Close);
+                        let background = if close_hovered { 0xc42b1c } else { 0x37383d };
+                        let alpha = (opacity * 224.0).round() as u8;
+                        let mut canvas = Canvas {
+                            pixels,
+                            width: pixel_width,
+                            height: pixel_height,
+                        };
+                        canvas.fill_rounded_rect(
+                            rect,
+                            background,
+                            alpha,
+                            BUTTON_CORNER_RADIUS.min(CORNER_RADIUS),
+                        );
 
-                    let glyph = self.glyph(rect.button.glyph(maximized));
-                    let icon_baseline = (rect.height as f32 - cell_height as f32) / 2.0 + baseline;
-                    canvas.draw_glyph(
-                        CellGeometry {
-                            left: rect.x as usize,
-                            top: rect.y as usize,
-                            width: rect.width as usize,
-                            height: rect.height as usize,
-                            baseline: icon_baseline,
-                        },
-                        0xf1f1f1,
-                        opacity,
-                        glyph,
-                    );
+                        let glyph = self.glyph(rect.button.glyph(maximized));
+                        let icon_baseline =
+                            (rect.height as f32 - cell_height as f32) / 2.0 + baseline;
+                        let mut canvas = Canvas {
+                            pixels,
+                            width: pixel_width,
+                            height: pixel_height,
+                        };
+                        canvas.draw_glyph(
+                            CellGeometry {
+                                left: rect.x as usize,
+                                top: rect.y as usize,
+                                width: rect.width as usize,
+                                height: rect.height as usize,
+                                baseline: icon_baseline,
+                            },
+                            0xf1f1f1,
+                            opacity,
+                            glyph,
+                        );
+                    }
                 }
-            }
 
-            if ROUNDED_CORNERS {
-                let radius = if maximized { 0 } else { CORNER_RADIUS };
-                canvas.fill_corners_mask(width as usize, height as usize, radius, BACKGROUND);
-            }
-        }
-
-        buffer.present()
+                if ROUNDED_CORNERS && corner_radius > 0 {
+                    let mut canvas = Canvas {
+                        pixels,
+                        width: pixel_width,
+                        height: pixel_height,
+                    };
+                    canvas.stroke_rounded_window_border(corner_radius, WINDOW_BORDER);
+                    canvas.apply_rounded_window_mask(corner_radius, supports_alpha);
+                }
+            },
+        )
     }
 
     fn glyph(&mut self, ch: char) -> &Glyph {
@@ -186,6 +203,7 @@ impl Canvas<'_> {
     }
 
     fn fill_rect(&mut self, left: usize, top: usize, width: usize, height: usize, color: u32) {
+        let color = opaque(color);
         for y in 0..height {
             let py = top + y;
             if py >= self.height {
@@ -242,64 +260,109 @@ impl Canvas<'_> {
         }
     }
 
-    fn fill_corners_mask(&mut self, width: usize, height: usize, radius: u32, color: u32) {
-        if radius == 0 || width < (radius * 2) as usize || height < (radius * 2) as usize {
+    fn stroke_rounded_window_border(&mut self, radius: u32, border_color: u32) {
+        if radius == 0 || self.width < 2 || self.height < 2 {
             return;
         }
-        let radius = radius as usize;
-        let radius_squared = (radius * radius) as isize;
+        let r = (radius as usize).min(self.width / 2).min(self.height / 2);
+        let r_f = r as f32;
+        let width_f = self.width as f32;
+        let height_f = self.height as f32;
+        let band = (r + 2).min(self.width).min(self.height);
 
-        // Top-left corner: outside the rounded rect.
-        for y in 0..radius {
-            for x in 0..radius {
-                let dx = x as isize - radius as isize;
-                let dy = y as isize - radius as isize;
-                if dx * dx + dy * dy > radius_squared {
-                    let index = y * width + x;
-                    if index < self.pixels.len() {
-                        self.pixels[index] = color;
+        for y in 0..self.height {
+            let in_top_or_bottom_band = y < band || y >= self.height.saturating_sub(band);
+            if in_top_or_bottom_band {
+                let left_end = band.min(self.width);
+                let right_start = self.width.saturating_sub(band).max(left_end);
+                for x in (0..left_end).chain(right_start..self.width) {
+                    self.blend_border_pixel(x, y, width_f, height_f, r_f, border_color);
+                }
+                if y == 0 || y == self.height - 1 {
+                    for x in left_end..right_start {
+                        self.blend_border_pixel(x, y, width_f, height_f, r_f, border_color);
                     }
                 }
+            } else {
+                self.blend_border_pixel(0, y, width_f, height_f, r_f, border_color);
+                self.blend_border_pixel(self.width - 1, y, width_f, height_f, r_f, border_color);
             }
         }
+    }
 
-        // Top-right corner.
-        for y in 0..radius {
-            for x in (width - radius)..width {
-                let dx = x as isize - (width - radius) as isize;
-                let dy = y as isize - radius as isize;
-                if dx * dx + dy * dy > radius_squared {
-                    let index = y * width + x;
-                    if index < self.pixels.len() {
-                        self.pixels[index] = color;
-                    }
-                }
+    fn blend_border_pixel(
+        &mut self,
+        x: usize,
+        y: usize,
+        width: f32,
+        height: f32,
+        radius: f32,
+        border_color: u32,
+    ) {
+        let sdf = sd_rounded_box(x as f32 + 0.5, y as f32 + 0.5, width, height, radius);
+        let border_cov = (1.0 - (sdf + 0.5).abs()).clamp(0.0, 1.0);
+        if border_cov > 0.0 {
+            let alpha = (border_cov * 192.0).round() as u8;
+            let index = y * self.width + x;
+            if index < self.pixels.len() {
+                self.pixels[index] = blend(border_color, self.pixels[index], alpha);
             }
         }
+    }
 
-        // Bottom-left corner.
-        for y in (height - radius)..height {
-            for x in 0..radius {
-                let dx = x as isize - radius as isize;
-                let dy = y as isize - (height - radius) as isize;
-                if dx * dx + dy * dy > radius_squared {
-                    let index = y * width + x;
-                    if index < self.pixels.len() {
-                        self.pixels[index] = color;
-                    }
-                }
-            }
+    fn apply_rounded_window_mask(&mut self, radius: u32, supports_alpha: bool) {
+        if radius == 0 || self.width < 2 || self.height < 2 {
+            return;
         }
+        let r = (radius as usize).min(self.width / 2).min(self.height / 2);
+        if r == 0 {
+            return;
+        }
+        let r_f = r as f32;
+        let corners = [
+            (0..r, 0..r, r_f, r_f),
+            (
+                self.width - r..self.width,
+                0..r,
+                (self.width - r) as f32,
+                r_f,
+            ),
+            (
+                0..r,
+                self.height - r..self.height,
+                r_f,
+                (self.height - r) as f32,
+            ),
+            (
+                self.width - r..self.width,
+                self.height - r..self.height,
+                (self.width - r) as f32,
+                (self.height - r) as f32,
+            ),
+        ];
 
-        // Bottom-right corner.
-        for y in (height - radius)..height {
-            for x in (width - radius)..width {
-                let dx = x as isize - (width - radius) as isize;
-                let dy = y as isize - (height - radius) as isize;
-                if dx * dx + dy * dy > radius_squared {
-                    let index = y * width + x;
-                    if index < self.pixels.len() {
-                        self.pixels[index] = color;
+        for (xs, ys, cx, cy) in corners {
+            for y in ys {
+                let py = y as f32 + 0.5;
+                for x in xs.clone() {
+                    let px = x as f32 + 0.5;
+                    let dist = (px - cx).hypot(py - cy);
+                    let cov = (0.5 - (dist - r_f)).clamp(0.0, 1.0);
+                    if cov < 1.0 {
+                        let index = y * self.width + x;
+                        if index >= self.pixels.len() {
+                            continue;
+                        }
+                        if cov <= 0.0 {
+                            self.pixels[index] = if supports_alpha { 0 } else { opaque(0x000000) };
+                        } else {
+                            let alpha = (cov * 255.0).round() as u8;
+                            self.pixels[index] = if supports_alpha {
+                                premultiply(self.pixels[index], alpha)
+                            } else {
+                                blend(self.pixels[index], 0x000000, alpha)
+                            };
+                        }
                     }
                 }
             }
@@ -347,6 +410,35 @@ impl Canvas<'_> {
     }
 }
 
+fn sd_rounded_box(px: f32, py: f32, width: f32, height: f32, radius: f32) -> f32 {
+    let half_w = width * 0.5;
+    let half_h = height * 0.5;
+    let qx = (px - half_w).abs() - (half_w - radius);
+    let qy = (py - half_h).abs() - (half_h - radius);
+    qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - radius
+}
+
+fn opaque(rgb: u32) -> u32 {
+    0xff00_0000 | (rgb & 0x00ff_ffff)
+}
+
+fn premultiply(pixel: u32, alpha: u8) -> u32 {
+    if alpha == 0 {
+        return 0;
+    }
+    if alpha == 255 {
+        return opaque(pixel);
+    }
+    let a = u32::from(alpha);
+    let mut result = a << 24;
+    for shift in [0, 8, 16] {
+        let channel = (pixel >> shift) & 0xff;
+        let premul = (channel * a + 127) / 255;
+        result |= premul << shift;
+    }
+    result
+}
+
 fn blend(foreground: u32, background: u32, coverage: u8) -> u32 {
     let alpha = u32::from(coverage);
     let inverse_alpha = 255 - alpha;
@@ -357,7 +449,7 @@ fn blend(foreground: u32, background: u32, coverage: u8) -> u32 {
         let channel = (foreground * alpha + background * inverse_alpha + 127) / 255;
         result |= channel << shift;
     }
-    result
+    0xff00_0000 | result
 }
 
 #[cfg(test)]
@@ -380,52 +472,58 @@ mod tests {
 
     #[test]
     fn blends_glyph_coverage_into_cell_colors() {
-        assert_eq!(blend(0xffffff, 0x000000, 0), 0x000000);
-        assert_eq!(blend(0xffffff, 0x000000, 255), 0xffffff);
-        assert_eq!(blend(0xffffff, 0x000000, 127), 0x7f7f7f);
+        assert_eq!(blend(0xffffff, 0x000000, 0), 0xff000000);
+        assert_eq!(blend(0xffffff, 0x000000, 255), 0xffffffff);
+        assert_eq!(blend(0xffffff, 0x000000, 127), 0xff7f7f7f);
     }
 
     #[test]
-    fn fill_corners_mask_rounds_the_four_corners() {
-        const W: usize = 20;
-        const H: usize = 10;
-        const R: u32 = 4;
-        const BG: u32 = 0x101014;
-        const OTHER: u32 = 0xffffff;
+    fn rounded_window_mask_produces_transparent_antialiased_corners() {
+        const W: usize = 40;
+        const H: usize = 30;
+        const R: u32 = 12;
+        const BG: u32 = 0xff101014;
 
-        let mut pixels = [OTHER; 200];
+        let mut pixels = [BG; W * H];
         let mut canvas = Canvas {
             pixels: &mut pixels,
             width: W,
             height: H,
         };
-        canvas.fill_corners_mask(W, H, R, BG);
+        canvas.apply_rounded_window_mask(R, true);
 
-        // Corner regions outside the rounded rect should be BACKGROUND.
-        let mut corner_count = 0;
-        for y in 0..R as usize {
-            for x in 0..R as usize {
-                let dx = x as isize - R as isize;
-                let dy = y as isize - R as isize;
-                if dx * dx + dy * dy > (R * R) as isize {
-                    assert_eq!(pixels[y * W + x], BG);
-                    corner_count += 1;
-                }
+        // Extreme corners must be fully transparent (0x00000000).
+        assert_eq!(pixels[0], 0);
+        assert_eq!(pixels[W - 1], 0);
+        assert_eq!(pixels[(H - 1) * W], 0);
+        assert_eq!(pixels[H * W - 1], 0);
+
+        // Interior center pixel remains fully opaque.
+        assert_eq!(pixels[(H / 2) * W + (W / 2)], BG);
+        assert_eq!(pixels[(H / 2) * W + (W / 2)] >> 24, 0xff);
+
+        // At least one arc boundary pixel should have partial premultiplied alpha.
+        let mut partial_count = 0;
+        for &pixel in &pixels {
+            let a = (pixel >> 24) & 0xff;
+            if a > 0 && a < 255 {
+                let r = (pixel >> 16) & 0xff;
+                let g = (pixel >> 8) & 0xff;
+                let b = pixel & 0xff;
+                assert!(r <= a && g <= a && b <= a);
+                partial_count += 1;
             }
         }
-        assert!(corner_count > 0, "corners should be masked");
-
-        // Center area should be untouched (still OTHER).
-        assert_eq!(pixels[(H / 2) * W + (W / 2)], OTHER);
+        assert!(partial_count > 0, "corner arc should be anti-aliased");
 
         // Zero radius is a no-op.
-        let mut pixels2 = [OTHER; 200];
+        let mut pixels2 = [BG; W * H];
         let mut canvas2 = Canvas {
             pixels: &mut pixels2,
             width: W,
             height: H,
         };
-        canvas2.fill_corners_mask(W, H, 0, BG);
-        assert_eq!(pixels2[(H / 2) * W + (W / 2)], OTHER);
+        canvas2.apply_rounded_window_mask(0, true);
+        assert!(pixels2.iter().all(|&p| p == BG));
     }
 }

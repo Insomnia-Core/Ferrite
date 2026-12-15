@@ -8,11 +8,11 @@ pub const DRAG_STRIP_H: f64 = 30.0;
 pub const HOT_W: f64 = 150.0;
 pub const HOT_H: f64 = 38.0;
 pub const ROUNDED_CORNERS: bool = true;
-// Rounded transient controls; window-level alpha corners stay disabled below.
-pub const CORNER_RADIUS: u32 = 8;
+// Corner radius for the transparent window frame and transient controls.
+pub const CORNER_RADIUS: u32 = 12;
 pub const FADE_MS: u64 = 150;
-// Softbuffer surfaces are opaque RGB, so transparency can produce black corners.
-pub const TRANSPARENT: bool = false;
+// Window transparency enables alpha-masked rounded corners on Wayland/X11.
+pub const TRANSPARENT: bool = true;
 pub const CONTENT_PADDING: u32 = 6;
 pub const CONTENT_TOP: u32 = DRAG_STRIP_H as u32 + CONTENT_PADDING;
 

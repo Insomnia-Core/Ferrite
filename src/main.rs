@@ -1,5 +1,6 @@
 mod pty;
 mod render;
+mod surface;
 mod terminal;
 mod window_chrome;
 
@@ -9,9 +10,10 @@ use std::time::{Duration, Instant};
 
 use pty::{PtySession, UserEvent};
 use render::Renderer;
+use surface::WindowSurface;
 use terminal::Terminal;
 use window_chrome::{
-    content_grid, terminal_cell, ChromeButton, HitTarget, WindowChrome, TRANSPARENT,
+    content_grid, terminal_cell, ChromeButton, HitTarget, WindowChrome, CORNER_RADIUS, TRANSPARENT,
 };
 use winit::dpi::{PhysicalPosition, PhysicalSize, Size};
 use winit::event::{ElementState, Event, MouseButton, MouseScrollDelta, WindowEvent};
@@ -30,8 +32,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             .build(&event_loop)?,
     );
 
-    let context = softbuffer::Context::new(window.clone())?;
-    let mut surface = softbuffer::Surface::new(&context, window.clone())?;
+    let mut surface = WindowSurface::new(window.clone())?;
 
     let mut renderer = Renderer::new();
     let cell_size = renderer.cell_size();
@@ -236,6 +237,11 @@ fn main() -> Result<(), Box<dyn Error>> {
                     }
                 }
                 WindowEvent::RedrawRequested => {
+                    let corner_radius = if window.is_maximized() || window.fullscreen().is_some() {
+                        0
+                    } else {
+                        CORNER_RADIUS
+                    };
                     if let Err(error) = renderer.draw(
                         &mut surface,
                         &terminal,
@@ -243,6 +249,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                         &chrome,
                         Instant::now(),
                         window.is_maximized(),
+                        corner_radius,
                     ) {
                         eprintln!("Could not render terminal: {error}");
                         target.exit();
