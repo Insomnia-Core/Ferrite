@@ -7,9 +7,9 @@ use fontdue::{Font, FontSettings, Metrics};
 use winit::dpi::PhysicalSize;
 
 use crate::palette::{CommandPalette, PaletteCategory, PaletteLayout};
-use crate::settings::{FontOption, Settings, Theme, BUNDLED_FONT_NAME, DEFAULT_FONT_SIZE};
+use crate::settings::{FontOption, Settings, BUNDLED_FONT_NAME, DEFAULT_FONT_SIZE};
 use crate::surface::WindowSurface;
-use crate::terminal::{Cell, Terminal};
+use crate::terminal::Terminal;
 use crate::window_chrome::{
     scrollbar_rect, ChromeButton, WindowChrome, CONTENT_PADDING, CONTENT_TOP, CORNER_RADIUS,
     ROUNDED_CORNERS,
@@ -44,7 +44,7 @@ pub struct Renderer {
     active_font_name: String,
     font_size: f32,
     line_height_percent: u32,
-    terminal_glyphs: HashMap<char, Glyph>,
+    terminal_glyphs: HashMap<(char, u8), Glyph>,
     ui_glyphs: HashMap<(char, u16), Glyph>,
     cell_width: usize,
     cell_height: usize,
@@ -84,6 +84,7 @@ impl Renderer {
         let old_size = (self.cell_width, self.cell_height);
         let new_font_size = settings.font_size as f32;
         let size_changed = (self.font_size - new_font_size).abs() > f32::EPSILON;
+        let line_height_changed = self.line_height_percent != settings.line_height_percent;
         let family_changed = !self
             .active_font_name
             .eq_ignore_ascii_case(&settings.font_family);
@@ -114,7 +115,7 @@ impl Renderer {
                 }
             }
             self.terminal_glyphs.clear();
-        } else if size_changed {
+        } else if size_changed || line_height_changed {
             self.terminal_glyphs.clear();
         }
 
@@ -158,31 +159,94 @@ impl Renderer {
         let cell_width = self.cell_width;
         let cell_height = self.cell_height;
         let baseline = self.baseline;
+        let rows = ctx.terminal.rows();
+        let cols = ctx.terminal.cols();
         let cursor = ctx.terminal.visible_cursor();
         pixels.fill(opaque(theme.bg));
 
-        for row in 0..ctx.terminal.rows() {
-            for col in 0..ctx.terminal.cols() {
+        // Pass 1: fill cell backgrounds so wide glyphs rendered in pass 2 aren't overwritten.
+        for row in 0..rows {
+            for col in 0..cols {
                 let cell = ctx.terminal.visible_cell(col, row);
-                let glyph = self.terminal_glyph(cell.ch);
+                let background = if cursor == Some((col, row)) {
+                    theme.cursor
+                } else {
+                    cell.bg.resolve(theme, false)
+                };
                 let mut canvas = Canvas {
                     pixels,
                     width: pixel_width,
                     height: pixel_height,
                 };
-                canvas.draw_cell(
-                    CellGeometry {
-                        left: CONTENT_PADDING as usize + col * cell_width,
-                        top: CONTENT_TOP as usize + row * cell_height,
-                        width: cell_width,
-                        height: cell_height,
-                        baseline,
-                    },
-                    cell,
-                    cursor == Some((col, row)),
-                    theme,
-                    glyph,
+                canvas.fill_rect(
+                    CONTENT_PADDING as usize + col * cell_width,
+                    CONTENT_TOP as usize + row * cell_height,
+                    cell_width,
+                    cell_height,
+                    background,
                 );
+            }
+        }
+
+        // Pass 2: render glyphs, allowing Nerd Font icons to span into a trailing blank space cell.
+        for row in 0..rows {
+            for col in 0..cols {
+                let cell = ctx.terminal.visible_cell(col, row);
+                if cell.ch == ' ' {
+                    continue;
+                }
+                let foreground = if cursor == Some((col, row)) {
+                    cell.bg.resolve(theme, false)
+                } else {
+                    cell.fg.resolve(theme, cell.bold)
+                };
+                let left = CONTENT_PADDING as usize + col * cell_width;
+                let top = CONTENT_TOP as usize + row * cell_height;
+
+                if is_nerd_font_icon(cell.ch) {
+                    let can_span_two = col + 1 < cols
+                        && cursor != Some((col, row))
+                        && cursor != Some((col + 1, row))
+                        && {
+                            let next = ctx.terminal.visible_cell(col + 1, row);
+                            next.ch == ' ' && next.bg == cell.bg
+                        };
+                    let span_cells = if can_span_two { 2 } else { 1 };
+                    let glyph = self.terminal_glyph(cell.ch, span_cells);
+                    let mut canvas = Canvas {
+                        pixels,
+                        width: pixel_width,
+                        height: pixel_height,
+                    };
+                    canvas.draw_centered_glyph(
+                        left,
+                        top,
+                        cell_width * usize::from(span_cells),
+                        cell_height,
+                        foreground,
+                        1.0,
+                        glyph,
+                    );
+                } else {
+                    let glyph = self.terminal_glyph(cell.ch, 1);
+                    let mut canvas = Canvas {
+                        pixels,
+                        width: pixel_width,
+                        height: pixel_height,
+                    };
+                    canvas.draw_glyph(
+                        CellGeometry {
+                            left,
+                            top,
+                            width: cell_width,
+                            height: cell_height,
+                            baseline,
+                        },
+                        foreground,
+                        1.0,
+                        glyph,
+                    );
+                }
             }
         }
 
@@ -821,20 +885,41 @@ impl Renderer {
         cursor_x.saturating_sub(x)
     }
 
-    fn terminal_glyph(&mut self, ch: char) -> &Glyph {
+    fn terminal_glyph(&mut self, ch: char, span_cells: u8) -> &Glyph {
+        let span_cells = span_cells.max(1);
         let font_size = self.font_size;
+        let cell_width = self.cell_width;
+        let cell_height = self.cell_height;
         let primary = self.primary_font.as_ref();
         let fallback = &self.fallback_font;
-        self.terminal_glyphs.entry(ch).or_insert_with(|| {
-            let (metrics, bitmap) = if let Some(font) = primary.filter(|f| f.has_glyph(ch)) {
-                font.rasterize(ch, font_size)
-            } else if fallback.has_glyph(ch) {
-                fallback.rasterize(ch, font_size)
-            } else {
-                primary.unwrap_or(fallback).rasterize('?', font_size)
-            };
-            Glyph { metrics, bitmap }
-        })
+        self.terminal_glyphs
+            .entry((ch, span_cells))
+            .or_insert_with(|| {
+                let font = primary
+                    .filter(|f| f.has_glyph(ch))
+                    .or_else(|| fallback.has_glyph(ch).then_some(fallback));
+                let (metrics, bitmap) = match font {
+                    Some(font) if is_nerd_font_icon(ch) => {
+                        let base = font.metrics(ch, font_size);
+                        let raster_size = if base.width > 0 && base.height > 0 {
+                            let span_width = (cell_width * usize::from(span_cells)) as f32;
+                            let target_w = span_width * if span_cells > 1 { 0.90 } else { 0.95 };
+                            let target_h = cell_height as f32 * 0.80;
+                            let max_scale = if span_cells > 1 { 1.85 } else { 1.0 };
+                            let scale = (target_w / base.width as f32)
+                                .min(target_h / base.height as f32)
+                                .clamp(0.5, max_scale);
+                            (font_size * scale).max(1.0)
+                        } else {
+                            font_size
+                        };
+                        font.rasterize(ch, raster_size)
+                    }
+                    Some(font) => font.rasterize(ch, font_size),
+                    None => primary.unwrap_or(fallback).rasterize('?', font_size),
+                };
+                Glyph { metrics, bitmap }
+            })
     }
 
     fn ui_glyph(&mut self, ch: char, size_px: f32) -> &Glyph {
@@ -878,33 +963,6 @@ struct Canvas<'a> {
 }
 
 impl Canvas<'_> {
-    fn draw_cell(
-        &mut self,
-        geometry: CellGeometry,
-        cell: Cell,
-        is_cursor: bool,
-        theme: &Theme,
-        glyph: &Glyph,
-    ) {
-        let CellGeometry {
-            left,
-            top,
-            width: cell_width,
-            height: cell_height,
-            baseline: _,
-        } = geometry;
-        let cell_fg = cell.fg.resolve(theme, cell.bold);
-        let cell_bg = cell.bg.resolve(theme, false);
-        let (foreground, background) = if is_cursor {
-            (cell_bg, theme.cursor)
-        } else {
-            (cell_fg, cell_bg)
-        };
-
-        self.fill_rect(left, top, cell_width, cell_height, background);
-        self.draw_glyph(geometry, foreground, 1.0, glyph);
-    }
-
     fn fill_rect(&mut self, left: usize, top: usize, width: usize, height: usize, color: u32) {
         let color = opaque(color);
         for y in 0..height {
@@ -1177,14 +1235,59 @@ impl Canvas<'_> {
         let glyph_top = top as isize
             + (baseline - glyph.metrics.ymin as f32 - glyph.metrics.height as f32).round() as isize;
 
+        self.blend_glyph_bitmap(
+            left,
+            top,
+            cell_width,
+            cell_height,
+            glyph_left,
+            glyph_top,
+            foreground,
+            opacity,
+            glyph,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_centered_glyph(
+        &mut self,
+        left: usize,
+        top: usize,
+        box_width: usize,
+        box_height: usize,
+        foreground: u32,
+        opacity: f32,
+        glyph: &Glyph,
+    ) {
+        let glyph_left = left as isize + (box_width as isize - glyph.metrics.width as isize) / 2;
+        let glyph_top = top as isize + (box_height as isize - glyph.metrics.height as isize) / 2;
+
+        self.blend_glyph_bitmap(
+            left, top, box_width, box_height, glyph_left, glyph_top, foreground, opacity, glyph,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn blend_glyph_bitmap(
+        &mut self,
+        left: usize,
+        top: usize,
+        box_width: usize,
+        box_height: usize,
+        glyph_left: isize,
+        glyph_top: isize,
+        foreground: u32,
+        opacity: f32,
+        glyph: &Glyph,
+    ) {
         for y in 0..glyph.metrics.height {
             for x in 0..glyph.metrics.width {
                 let px = glyph_left + x as isize;
                 let py = glyph_top + y as isize;
                 if px < left as isize
-                    || px >= (left + cell_width) as isize
+                    || px >= (left + box_width) as isize
                     || py < top as isize
-                    || py >= (top + cell_height) as isize
+                    || py >= (top + box_height) as isize
                     || px < 0
                     || py < 0
                     || px >= self.width as isize
@@ -1202,6 +1305,22 @@ impl Canvas<'_> {
             }
         }
     }
+}
+
+fn is_nerd_font_icon(ch: char) -> bool {
+    matches!(
+        ch as u32,
+        0xE000..=0xE00A
+            | 0xE200..=0xE2A9
+            | 0xE300..=0xE3E3
+            | 0xE5FA..=0xE6B5
+            | 0xE700..=0xE7C5
+            | 0xEA60..=0xEC1E
+            | 0xED00..=0xF2FF
+            | 0xF300..=0xF375
+            | 0xF400..=0xFD46
+            | 0xF0001..=0xF1AF0
+    )
 }
 
 fn contrasting_fg(bg: u32) -> u32 {
@@ -1293,7 +1412,7 @@ mod tests {
         assert!(larger_h > base_h);
 
         // Fallback Nerd Font glyph should still rasterize cleanly.
-        let glyph = renderer.terminal_glyph('\u{e0b0}');
+        let glyph = renderer.terminal_glyph('\u{e0b0}', 1);
         assert!(glyph.metrics.width > 0);
     }
 
@@ -1388,6 +1507,99 @@ mod tests {
             assert_eq!(pixels[(w - 1) as usize], 0);
             assert_eq!(pixels[((h - 1) * w) as usize], 0);
             assert_eq!(pixels[(w * h - 1) as usize], 0);
+        }
+    }
+
+    #[test]
+    fn nerd_font_icons_scale_larger_when_spanning_trailing_space_and_powerline_stays_single_cell() {
+        assert!(is_nerd_font_icon('\u{f31b}'));
+        assert!(is_nerd_font_icon('\u{f015}'));
+        assert!(!is_nerd_font_icon('\u{e0b0}'));
+        assert!(!is_nerd_font_icon('\u{2500}'));
+        assert!(!is_nerd_font_icon('M'));
+
+        let mut renderer = Renderer::new();
+        let (cell_w, cell_h) = renderer.cell_size();
+        let (single_w, single_h) = {
+            let g = renderer.terminal_glyph('\u{f31b}', 1);
+            (g.metrics.width, g.metrics.height)
+        };
+        let (double_w, double_h) = {
+            let g = renderer.terminal_glyph('\u{f31b}', 2);
+            (g.metrics.width, g.metrics.height)
+        };
+        assert!(double_h > single_h);
+        assert!(double_w > single_w);
+        assert!(double_h <= cell_h as usize);
+        assert!(double_w <= cell_w as usize * 2);
+
+        // Render `\u{f31b} ` offscreen: icon pixels should span into the trailing space cell.
+        let fonts = crate::settings::discover_fonts();
+        let settings = Settings::default();
+        let theme = settings.theme();
+        let chrome = WindowChrome::new(Instant::now());
+        let palette = CommandPalette::new();
+
+        let w = 200_u32;
+        let h = 120_u32;
+        let mut terminal = Terminal::new(8, 2);
+        terminal.feed("\u{f31b} ".as_bytes());
+        let mut pixels = vec![0_u32; (w * h) as usize];
+        let ctx = FrameContext {
+            terminal: &terminal,
+            size: PhysicalSize::new(w, h),
+            chrome: &chrome,
+            now: Instant::now(),
+            maximized: false,
+            corner_radius: 0,
+            settings: &settings,
+            fonts: &fonts,
+            palette: &palette,
+            scrollbar_active: false,
+        };
+        renderer.render_frame(&mut pixels, w as usize, h as usize, true, &ctx);
+
+        let col1_left = CONTENT_PADDING as usize + cell_w as usize;
+        let col1_right = col1_left + cell_w as usize;
+        let row0_top = CONTENT_TOP as usize;
+        let row0_bottom = row0_top + cell_h as usize;
+        let bg_pixel = opaque(theme.bg);
+        let mut spanned_pixels = 0;
+        for y in row0_top..row0_bottom {
+            for x in col1_left..col1_right {
+                if pixels[y * w as usize + x] != bg_pixel {
+                    spanned_pixels += 1;
+                }
+            }
+        }
+        assert!(
+            spanned_pixels > 0,
+            "icon followed by matching space should render into the trailing cell"
+        );
+
+        // Render `\u{f31b}` followed by a different background space: icon must stay in cell 0.
+        let mut terminal2 = Terminal::new(8, 2);
+        terminal2.feed("\u{f31b}\x1b[41m ".as_bytes());
+        let mut pixels2 = vec![0_u32; (w * h) as usize];
+        let ctx2 = FrameContext {
+            terminal: &terminal2,
+            size: PhysicalSize::new(w, h),
+            chrome: &chrome,
+            now: Instant::now(),
+            maximized: false,
+            corner_radius: 0,
+            settings: &settings,
+            fonts: &fonts,
+            palette: &palette,
+            scrollbar_active: false,
+        };
+        renderer.render_frame(&mut pixels2, w as usize, h as usize, true, &ctx2);
+
+        let red_bg = opaque(theme.ansi[1]);
+        for y in row0_top..row0_bottom {
+            for x in col1_left..col1_right {
+                assert_eq!(pixels2[y * w as usize + x], red_bg);
+            }
         }
     }
 }
