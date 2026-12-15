@@ -1,19 +1,19 @@
 use std::collections::HashMap;
 use std::error::Error;
+use std::fs;
 use std::time::Instant;
 
 use fontdue::{Font, FontSettings, Metrics};
 use winit::dpi::PhysicalSize;
 
+use crate::settings::{FontOption, Settings, Theme, BUNDLED_FONT_NAME, DEFAULT_FONT_SIZE};
 use crate::surface::WindowSurface;
 use crate::terminal::{Cell, Terminal};
 use crate::window_chrome::{
     ChromeButton, WindowChrome, CONTENT_PADDING, CONTENT_TOP, CORNER_RADIUS, ROUNDED_CORNERS,
 };
 
-const FONT_SIZE: f32 = 20.0;
-const BACKGROUND: u32 = 0x101014;
-const WINDOW_BORDER: u32 = 0x2e303a;
+const UI_ICON_SIZE: f32 = 20.0;
 const BUTTON_CORNER_RADIUS: u32 = 8;
 
 struct Glyph {
@@ -22,8 +22,13 @@ struct Glyph {
 }
 
 pub struct Renderer {
-    font: Font,
-    glyphs: HashMap<char, Glyph>,
+    primary_font: Option<Font>,
+    fallback_font: Font,
+    active_font_name: String,
+    font_size: f32,
+    line_height_percent: u32,
+    terminal_glyphs: HashMap<char, Glyph>,
+    ui_glyphs: HashMap<(char, u16), Glyph>,
     cell_width: usize,
     cell_height: usize,
     baseline: f32,
@@ -31,30 +36,81 @@ pub struct Renderer {
 
 impl Renderer {
     pub fn new() -> Self {
-        let font = Font::from_bytes(
+        let fallback_font = Font::from_bytes(
             &include_bytes!("../assets/FiraCodeNerdFontMono-Regular.ttf")[..],
             FontSettings::default(),
         )
         .expect("the bundled FiraCode Nerd Font should be valid");
-        let line_metrics = font
-            .horizontal_line_metrics(FONT_SIZE)
-            .expect("the bundled Nerd Font should include horizontal line metrics");
-        let cell_width = font.metrics('M', FONT_SIZE).advance_width.ceil() as usize;
-        let cell_height = line_metrics.new_line_size.ceil() as usize;
-        let baseline =
-            (cell_height as f32 - line_metrics.new_line_size) / 2.0 + line_metrics.ascent;
+        let font_size = DEFAULT_FONT_SIZE as f32;
+        let (cell_width, cell_height, baseline) =
+            compute_cell_metrics(&fallback_font, font_size, 100);
 
         Self {
-            font,
-            glyphs: HashMap::new(),
-            cell_width: cell_width.max(1),
-            cell_height: cell_height.max(1),
+            primary_font: None,
+            fallback_font,
+            active_font_name: BUNDLED_FONT_NAME.to_owned(),
+            font_size,
+            line_height_percent: 100,
+            terminal_glyphs: HashMap::new(),
+            ui_glyphs: HashMap::new(),
+            cell_width,
+            cell_height,
             baseline,
         }
     }
 
     pub fn cell_size(&self) -> (u32, u32) {
         (self.cell_width as u32, self.cell_height as u32)
+    }
+
+    pub fn apply_font_settings(&mut self, settings: &Settings, fonts: &[FontOption]) -> bool {
+        let old_size = (self.cell_width, self.cell_height);
+        let new_font_size = settings.font_size as f32;
+        let size_changed = (self.font_size - new_font_size).abs() > f32::EPSILON;
+        let family_changed = !self
+            .active_font_name
+            .eq_ignore_ascii_case(&settings.font_family);
+
+        if family_changed {
+            let loaded = fonts
+                .iter()
+                .find(|font| font.name.eq_ignore_ascii_case(&settings.font_family))
+                .and_then(|option| {
+                    let path = option.path.as_ref()?;
+                    let bytes = fs::read(path).ok()?;
+                    let font = Font::from_bytes(bytes, FontSettings::default()).ok()?;
+                    font.horizontal_line_metrics(new_font_size)?;
+                    if font.metrics('M', new_font_size).advance_width <= 0.0 {
+                        return None;
+                    }
+                    Some((option.name.clone(), font))
+                });
+
+            match loaded {
+                Some((name, font)) => {
+                    self.primary_font = Some(font);
+                    self.active_font_name = name;
+                }
+                None => {
+                    self.primary_font = None;
+                    self.active_font_name = BUNDLED_FONT_NAME.to_owned();
+                }
+            }
+            self.terminal_glyphs.clear();
+        } else if size_changed {
+            self.terminal_glyphs.clear();
+        }
+
+        self.font_size = new_font_size;
+        self.line_height_percent = settings.line_height_percent;
+        let active_font = self.primary_font.as_ref().unwrap_or(&self.fallback_font);
+        let (cell_width, cell_height, baseline) =
+            compute_cell_metrics(active_font, self.font_size, self.line_height_percent);
+        self.cell_width = cell_width;
+        self.cell_height = cell_height;
+        self.baseline = baseline;
+
+        (self.cell_width, self.cell_height) != old_size
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -67,6 +123,7 @@ impl Renderer {
         now: Instant,
         maximized: bool,
         corner_radius: u32,
+        theme: &Theme,
     ) -> Result<(), Box<dyn Error>> {
         let width = size.width.max(1);
         let height = size.height.max(1);
@@ -78,12 +135,12 @@ impl Renderer {
                 let cell_height = self.cell_height;
                 let baseline = self.baseline;
                 let cursor = terminal.cursor();
-                pixels.fill(opaque(BACKGROUND));
+                pixels.fill(opaque(theme.bg));
 
                 for row in 0..terminal.rows() {
                     for col in 0..terminal.cols() {
                         let cell = terminal.cell(col, row);
-                        let glyph = self.glyph(cell.ch);
+                        let glyph = self.terminal_glyph(cell.ch);
                         let mut canvas = Canvas {
                             pixels,
                             width: pixel_width,
@@ -99,6 +156,7 @@ impl Renderer {
                             },
                             cell,
                             cursor == (col, row),
+                            theme,
                             glyph,
                         );
                     }
@@ -107,10 +165,18 @@ impl Renderer {
                 let opacity = chrome.opacity(now);
                 if opacity > 0.01 {
                     let hovered = chrome.hovered_button(size, now);
+                    let ui_line_metrics = self
+                        .fallback_font
+                        .horizontal_line_metrics(UI_ICON_SIZE)
+                        .expect("the bundled Nerd Font should include horizontal line metrics");
                     for rect in WindowChrome::button_rects(size) {
                         let close_hovered = rect.button == ChromeButton::Close
                             && hovered == Some(ChromeButton::Close);
-                        let background = if close_hovered { 0xc42b1c } else { 0x37383d };
+                        let background = if close_hovered {
+                            0xc42b1c
+                        } else {
+                            theme.chrome_button
+                        };
                         let alpha = (opacity * 224.0).round() as u8;
                         let mut canvas = Canvas {
                             pixels,
@@ -124,9 +190,10 @@ impl Renderer {
                             BUTTON_CORNER_RADIUS.min(CORNER_RADIUS),
                         );
 
-                        let glyph = self.glyph(rect.button.glyph(maximized));
-                        let icon_baseline =
-                            (rect.height as f32 - cell_height as f32) / 2.0 + baseline;
+                        let glyph = self.ui_glyph(rect.button.glyph(maximized), UI_ICON_SIZE);
+                        let icon_baseline = (rect.height as f32 - ui_line_metrics.new_line_size)
+                            / 2.0
+                            + ui_line_metrics.ascent;
                         let mut canvas = Canvas {
                             pixels,
                             width: pixel_width,
@@ -140,7 +207,7 @@ impl Renderer {
                                 height: rect.height as usize,
                                 baseline: icon_baseline,
                             },
-                            0xf1f1f1,
+                            theme.chrome_button_fg,
                             opacity,
                             glyph,
                         );
@@ -153,20 +220,53 @@ impl Renderer {
                         width: pixel_width,
                         height: pixel_height,
                     };
-                    canvas.stroke_rounded_window_border(corner_radius, WINDOW_BORDER);
+                    canvas.stroke_rounded_window_border(corner_radius, theme.border);
                     canvas.apply_rounded_window_mask(corner_radius, supports_alpha);
                 }
             },
         )
     }
 
-    fn glyph(&mut self, ch: char) -> &Glyph {
-        let rendered_char = if self.font.has_glyph(ch) { ch } else { '?' };
-        self.glyphs.entry(ch).or_insert_with(|| {
-            let (metrics, bitmap) = self.font.rasterize(rendered_char, FONT_SIZE);
+    fn terminal_glyph(&mut self, ch: char) -> &Glyph {
+        let font_size = self.font_size;
+        let primary = self.primary_font.as_ref();
+        let fallback = &self.fallback_font;
+        self.terminal_glyphs.entry(ch).or_insert_with(|| {
+            let (metrics, bitmap) = if let Some(font) = primary.filter(|f| f.has_glyph(ch)) {
+                font.rasterize(ch, font_size)
+            } else if fallback.has_glyph(ch) {
+                fallback.rasterize(ch, font_size)
+            } else {
+                primary.unwrap_or(fallback).rasterize('?', font_size)
+            };
             Glyph { metrics, bitmap }
         })
     }
+
+    fn ui_glyph(&mut self, ch: char, size_px: f32) -> &Glyph {
+        let key = (ch, (size_px * 10.0).round() as u16);
+        let fallback = &self.fallback_font;
+        self.ui_glyphs.entry(key).or_insert_with(|| {
+            let rendered_char = if fallback.has_glyph(ch) { ch } else { '?' };
+            let (metrics, bitmap) = fallback.rasterize(rendered_char, size_px);
+            Glyph { metrics, bitmap }
+        })
+    }
+}
+
+fn compute_cell_metrics(
+    font: &Font,
+    font_size: f32,
+    line_height_percent: u32,
+) -> (usize, usize, f32) {
+    let line_metrics = font
+        .horizontal_line_metrics(font_size)
+        .expect("validated font should include horizontal line metrics");
+    let cell_width = font.metrics('M', font_size).advance_width.ceil().max(1.0) as usize;
+    let scaled_height = line_metrics.new_line_size * (line_height_percent as f32 / 100.0);
+    let cell_height = scaled_height.ceil().max(1.0) as usize;
+    let baseline = (cell_height as f32 - line_metrics.new_line_size) / 2.0 + line_metrics.ascent;
+    (cell_width, cell_height, baseline)
 }
 
 struct CellGeometry {
@@ -184,7 +284,14 @@ struct Canvas<'a> {
 }
 
 impl Canvas<'_> {
-    fn draw_cell(&mut self, geometry: CellGeometry, cell: Cell, is_cursor: bool, glyph: &Glyph) {
+    fn draw_cell(
+        &mut self,
+        geometry: CellGeometry,
+        cell: Cell,
+        is_cursor: bool,
+        theme: &Theme,
+        glyph: &Glyph,
+    ) {
         let CellGeometry {
             left,
             top,
@@ -192,10 +299,12 @@ impl Canvas<'_> {
             height: cell_height,
             baseline: _,
         } = geometry;
+        let cell_fg = cell.fg.resolve(theme, cell.bold);
+        let cell_bg = cell.bg.resolve(theme, false);
         let (foreground, background) = if is_cursor {
-            (cell.bg, cell.fg)
+            (cell_bg, theme.cursor)
         } else {
-            (cell.fg, cell.bg)
+            (cell_fg, cell_bg)
         };
 
         self.fill_rect(left, top, cell_width, cell_height, background);
@@ -463,11 +572,32 @@ mod tests {
 
         assert!(width > 8);
         assert!(height > 8);
-        assert!(renderer.font.has_glyph('\u{e0b0}'));
-        assert!(renderer.font.has_glyph('\u{f120}'));
-        assert!(renderer.font.has_glyph('\u{f2d0}'));
-        assert!(renderer.font.has_glyph('\u{f2d1}'));
-        assert!(renderer.font.has_glyph('\u{f00d}'));
+        assert!(renderer.fallback_font.has_glyph('\u{e0b0}'));
+        assert!(renderer.fallback_font.has_glyph('\u{f120}'));
+        assert!(renderer.fallback_font.has_glyph('\u{f2d0}'));
+        assert!(renderer.fallback_font.has_glyph('\u{f2d1}'));
+        assert!(renderer.fallback_font.has_glyph('\u{f00d}'));
+    }
+
+    #[test]
+    fn apply_font_settings_updates_cell_metrics_and_supports_fallback_glyphs() {
+        let mut renderer = Renderer::new();
+        let fonts = crate::settings::discover_fonts();
+        let (base_w, base_h) = renderer.cell_size();
+
+        let settings = Settings {
+            font_size: 28,
+            line_height_percent: 130,
+            ..Default::default()
+        };
+        assert!(renderer.apply_font_settings(&settings, &fonts));
+        let (larger_w, larger_h) = renderer.cell_size();
+        assert!(larger_w > base_w);
+        assert!(larger_h > base_h);
+
+        // Fallback Nerd Font glyph should still rasterize cleanly.
+        let glyph = renderer.terminal_glyph('\u{e0b0}');
+        assert!(glyph.metrics.width > 0);
     }
 
     #[test]

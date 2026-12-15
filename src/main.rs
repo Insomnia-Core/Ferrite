@@ -1,5 +1,6 @@
 mod pty;
 mod render;
+mod settings;
 mod surface;
 mod terminal;
 mod window_chrome;
@@ -10,10 +11,11 @@ use std::time::{Duration, Instant};
 
 use pty::{PtySession, UserEvent};
 use render::Renderer;
+use settings::{discover_fonts, Settings};
 use surface::WindowSurface;
 use terminal::Terminal;
 use window_chrome::{
-    content_grid, terminal_cell, ChromeButton, HitTarget, WindowChrome, CORNER_RADIUS, TRANSPARENT,
+    content_grid, terminal_cell, ChromeButton, HitTarget, WindowChrome, TRANSPARENT,
 };
 use winit::dpi::{PhysicalPosition, PhysicalSize, Size};
 use winit::event::{ElementState, Event, MouseButton, MouseScrollDelta, WindowEvent};
@@ -34,12 +36,15 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     let mut surface = WindowSurface::new(window.clone())?;
 
+    let fonts = discover_fonts();
+    let settings = Settings::load(&fonts);
     let mut renderer = Renderer::new();
-    let cell_size = renderer.cell_size();
+    renderer.apply_font_settings(&settings, &fonts);
+
     let mut chrome = WindowChrome::new(Instant::now());
     let proxy = event_loop.create_proxy();
     let initial_size = window.inner_size();
-    let (cols, rows) = content_grid(initial_size, cell_size);
+    let (cols, rows) = content_grid(initial_size, renderer.cell_size());
     let mut terminal = Terminal::new(cols, rows);
     let mut session = PtySession::new(cols as u16, rows as u16, proxy)?;
     let mut modifiers = ModifiersState::empty();
@@ -72,7 +77,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                 WindowEvent::CloseRequested => target.exit(),
                 WindowEvent::Resized(size) => {
                     if size.width > 0 && size.height > 0 {
-                        let (cols, rows) = content_grid(size, cell_size);
+                        let (cols, rows) = content_grid(size, renderer.cell_size());
                         terminal.resize(cols, rows);
                         if let Err(error) = session.resize(cols as u16, rows as u16, size) {
                             eprintln!("Could not resize PTY: {error}");
@@ -105,7 +110,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                                 motion: true,
                             },
                             position,
-                            cell_size,
+                            renderer.cell_size(),
                             modifiers,
                         ) {
                             let _ = session.write(&bytes);
@@ -173,7 +178,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                                         motion: false,
                                     },
                                     position,
-                                    cell_size,
+                                    renderer.cell_size(),
                                     modifiers,
                                 ) {
                                     let _ = session.write(&bytes);
@@ -210,7 +215,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                                         motion: false,
                                     },
                                     position,
-                                    cell_size,
+                                    renderer.cell_size(),
                                     modifiers,
                                 ) {
                                     let _ = session.write(&bytes);
@@ -240,7 +245,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                     let corner_radius = if window.is_maximized() || window.fullscreen().is_some() {
                         0
                     } else {
-                        CORNER_RADIUS
+                        settings.corner_radius
                     };
                     if let Err(error) = renderer.draw(
                         &mut surface,
@@ -250,6 +255,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                         Instant::now(),
                         window.is_maximized(),
                         corner_radius,
+                        settings.theme(),
                     ) {
                         eprintln!("Could not render terminal: {error}");
                         target.exit();

@@ -1,25 +1,55 @@
 use vte::{Params, Parser, Perform};
 
-const DEFAULT_FOREGROUND: u32 = 0xd0d0d0;
-const DEFAULT_BACKGROUND: u32 = 0x101014;
-const ANSI_COLORS: [u32; 16] = [
-    0x000000, 0xcd3131, 0x0dbc79, 0xe5e510, 0x2472c8, 0xbc3fbc, 0x11a8cd, 0xe5e5e5, 0x666666,
-    0xf14c4c, 0x23d18b, 0xf5f543, 0x3b8eea, 0xd670d6, 0x29b8db, 0xffffff,
-];
+use crate::settings::Theme;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TermColor {
+    DefaultFg,
+    DefaultBg,
+    Ansi(u8),
+    Indexed(u8),
+    Rgb(u8, u8, u8),
+}
+
+impl TermColor {
+    pub fn resolve(self, theme: &Theme, bold: bool) -> u32 {
+        match self {
+            Self::DefaultFg => {
+                if bold {
+                    brighten(theme.fg)
+                } else {
+                    theme.fg
+                }
+            }
+            Self::DefaultBg => theme.bg,
+            Self::Ansi(index) => {
+                if bold && index < 8 {
+                    theme.ansi[(index + 8) as usize]
+                } else {
+                    theme.ansi[(index as usize).min(15)]
+                }
+            }
+            Self::Indexed(index) => color_256(u16::from(index), theme),
+            Self::Rgb(red, green, blue) => rgb(u16::from(red), u16::from(green), u16::from(blue)),
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Cell {
     pub ch: char,
-    pub fg: u32,
-    pub bg: u32,
+    pub fg: TermColor,
+    pub bg: TermColor,
+    pub bold: bool,
 }
 
 impl Default for Cell {
     fn default() -> Self {
         Self {
             ch: ' ',
-            fg: DEFAULT_FOREGROUND,
-            bg: DEFAULT_BACKGROUND,
+            fg: TermColor::DefaultFg,
+            bg: TermColor::DefaultBg,
+            bold: false,
         }
     }
 }
@@ -94,8 +124,8 @@ struct Screen {
     cursor_y: usize,
     saved_cursor: (usize, usize),
     wrap_pending: bool,
-    foreground: u32,
-    background: u32,
+    foreground: TermColor,
+    background: TermColor,
     bold: bool,
     mouse_modes: MouseModes,
 }
@@ -112,8 +142,8 @@ impl Screen {
             cursor_y: 0,
             saved_cursor: (0, 0),
             wrap_pending: false,
-            foreground: DEFAULT_FOREGROUND,
-            background: DEFAULT_BACKGROUND,
+            foreground: TermColor::DefaultFg,
+            background: TermColor::DefaultBg,
             bold: false,
             mouse_modes: MouseModes::default(),
         }
@@ -149,16 +179,9 @@ impl Screen {
     fn blank_cell(&self) -> Cell {
         Cell {
             ch: ' ',
-            fg: self.effective_foreground(),
+            fg: self.foreground,
             bg: self.background,
-        }
-    }
-
-    fn effective_foreground(&self) -> u32 {
-        if self.bold {
-            brighten(self.foreground)
-        } else {
-            self.foreground
+            bold: self.bold,
         }
     }
 
@@ -203,8 +226,9 @@ impl Screen {
         let index = self.cursor_y * self.cols + self.cursor_x;
         self.cells[index] = Cell {
             ch,
-            fg: self.effective_foreground(),
+            fg: self.foreground,
             bg: self.background,
+            bold: self.bold,
         };
         if self.cursor_x + 1 == self.cols {
             self.wrap_pending = true;
@@ -245,21 +269,21 @@ impl Screen {
         while index < params.len() {
             match params[index] {
                 0 => {
-                    self.foreground = DEFAULT_FOREGROUND;
-                    self.background = DEFAULT_BACKGROUND;
+                    self.foreground = TermColor::DefaultFg;
+                    self.background = TermColor::DefaultBg;
                     self.bold = false;
                 }
                 1 => self.bold = true,
                 22 => self.bold = false,
-                30..=37 => self.foreground = ANSI_COLORS[(params[index] - 30) as usize],
-                39 => self.foreground = DEFAULT_FOREGROUND,
-                40..=47 => self.background = ANSI_COLORS[(params[index] - 40) as usize],
-                49 => self.background = DEFAULT_BACKGROUND,
-                90..=97 => self.foreground = ANSI_COLORS[(params[index] - 90 + 8) as usize],
-                100..=107 => self.background = ANSI_COLORS[(params[index] - 100 + 8) as usize],
+                30..=37 => self.foreground = TermColor::Ansi((params[index] - 30) as u8),
+                39 => self.foreground = TermColor::DefaultFg,
+                40..=47 => self.background = TermColor::Ansi((params[index] - 40) as u8),
+                49 => self.background = TermColor::DefaultBg,
+                90..=97 => self.foreground = TermColor::Ansi((params[index] - 90 + 8) as u8),
+                100..=107 => self.background = TermColor::Ansi((params[index] - 100 + 8) as u8),
                 38 | 48 if params.get(index + 1) == Some(&5) => {
                     if let Some(color) = params.get(index + 2).copied() {
-                        let color = color_256(color);
+                        let color = TermColor::Indexed(color.min(255) as u8);
                         if params[index] == 38 {
                             self.foreground = color;
                         } else {
@@ -274,7 +298,11 @@ impl Screen {
                         params.get(index + 3),
                         params.get(index + 4),
                     ) {
-                        let color = rgb(*red, *green, *blue);
+                        let color = TermColor::Rgb(
+                            (*red).min(255) as u8,
+                            (*green).min(255) as u8,
+                            (*blue).min(255) as u8,
+                        );
                         if params[index] == 38 {
                             self.foreground = color;
                         } else {
@@ -414,8 +442,8 @@ impl Perform for Screen {
                 self.cursor_x = 0;
                 self.cursor_y = 0;
                 self.wrap_pending = false;
-                self.foreground = DEFAULT_FOREGROUND;
-                self.background = DEFAULT_BACKGROUND;
+                self.foreground = TermColor::DefaultFg;
+                self.background = TermColor::DefaultBg;
                 self.bold = false;
             }
             _ => {}
@@ -423,9 +451,9 @@ impl Perform for Screen {
     }
 }
 
-fn color_256(index: u16) -> u32 {
+fn color_256(index: u16, theme: &Theme) -> u32 {
     match index {
-        0..=15 => ANSI_COLORS[index as usize],
+        0..=15 => theme.ansi[index as usize],
         16..=231 => {
             let index = index - 16;
             let red = index / 36;
@@ -467,16 +495,26 @@ fn brighten(color: u32) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings::THEMES;
 
     #[test]
     fn prints_text_and_applies_ansi_colors() {
         let mut terminal = Terminal::new(8, 2);
         terminal.feed(b"\x1b[31mR\x1b[0mN");
+        let default_theme = &THEMES[0];
 
         assert_eq!(terminal.cell(0, 0).ch, 'R');
-        assert_eq!(terminal.cell(0, 0).fg, ANSI_COLORS[1]);
+        assert_eq!(terminal.cell(0, 0).fg, TermColor::Ansi(1));
+        assert_eq!(
+            terminal.cell(0, 0).fg.resolve(default_theme, false),
+            default_theme.ansi[1]
+        );
         assert_eq!(terminal.cell(1, 0).ch, 'N');
-        assert_eq!(terminal.cell(1, 0).fg, DEFAULT_FOREGROUND);
+        assert_eq!(terminal.cell(1, 0).fg, TermColor::DefaultFg);
+        assert_eq!(
+            terminal.cell(1, 0).fg.resolve(default_theme, false),
+            default_theme.fg
+        );
     }
 
     #[test]
@@ -517,7 +555,8 @@ mod tests {
         let mut terminal = Terminal::new(4, 1);
         terminal.feed(b"\x1b[38;2;12;34;56mX");
 
-        assert_eq!(terminal.cell(0, 0).fg, 0x0c2238);
+        assert_eq!(terminal.cell(0, 0).fg, TermColor::Rgb(12, 34, 56));
+        assert_eq!(terminal.cell(0, 0).fg.resolve(&THEMES[0], false), 0x0c2238);
     }
 
     #[test]

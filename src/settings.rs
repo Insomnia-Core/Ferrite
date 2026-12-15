@@ -1,0 +1,765 @@
+use std::collections::HashSet;
+use std::env;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+pub const BUNDLED_FONT_NAME: &str = "FiraCode Nerd Font Mono";
+#[allow(dead_code)]
+pub const CORNER_RADIUS_PRESETS: &[u32] = &[0, 8, 12, 16, 20];
+#[allow(dead_code)]
+pub const LINE_HEIGHT_PRESETS: &[u32] = &[100, 110, 120, 130, 140, 150];
+#[allow(dead_code)]
+pub const SCROLLBACK_PRESETS: &[usize] = &[0, 500, 1000, 5000, 10000, 25000, 50000];
+pub const MIN_FONT_SIZE: u32 = 10;
+pub const MAX_FONT_SIZE: u32 = 36;
+pub const DEFAULT_FONT_SIZE: u32 = 20;
+pub const MIN_SCROLL_SPEED: u32 = 1;
+pub const MAX_SCROLL_SPEED: u32 = 10;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Theme {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub bg: u32,
+    pub fg: u32,
+    pub cursor: u32,
+    pub ansi: [u32; 16],
+    pub border: u32,
+    pub palette_bg: u32,
+    pub palette_surface: u32,
+    pub palette_selected: u32,
+    pub palette_accent: u32,
+    pub palette_muted: u32,
+    pub chrome_button: u32,
+    pub chrome_button_fg: u32,
+    pub scrollbar: u32,
+    pub scrollbar_hover: u32,
+}
+
+pub const THEMES: &[Theme] = &[
+    Theme {
+        id: "termite-dark",
+        name: "Termite Dark",
+        bg: 0x101014,
+        fg: 0xd0d0d0,
+        cursor: 0xd0d0d0,
+        ansi: [
+            0x000000, 0xcd3131, 0x0dbc79, 0xe5e510, 0x2472c8, 0xbc3fbc, 0x11a8cd, 0xe5e5e5,
+            0x666666, 0xf14c4c, 0x23d18b, 0xf5f543, 0x3b8eea, 0xd670d6, 0x29b8db, 0xffffff,
+        ],
+        border: 0x2e303a,
+        palette_bg: 0x181921,
+        palette_surface: 0x222430,
+        palette_selected: 0x2c3044,
+        palette_accent: 0x3b8eea,
+        palette_muted: 0x8a8e9e,
+        chrome_button: 0x37383d,
+        chrome_button_fg: 0xf1f1f1,
+        scrollbar: 0x565968,
+        scrollbar_hover: 0x9095ab,
+    },
+    Theme {
+        id: "catppuccin-mocha",
+        name: "Catppuccin Mocha",
+        bg: 0x1e1e2e,
+        fg: 0xcdd6f4,
+        cursor: 0xf5e0dc,
+        ansi: [
+            0x45475a, 0xf38ba8, 0xa6e3a1, 0xf9e2af, 0x89b4fa, 0xf5c2e7, 0x94e2d5, 0xbac2de,
+            0x585b70, 0xf38ba8, 0xa6e3a1, 0xf9e2af, 0x89b4fa, 0xf5c2e7, 0x94e2d5, 0xa6adc8,
+        ],
+        border: 0x45475a,
+        palette_bg: 0x181825,
+        palette_surface: 0x313244,
+        palette_selected: 0x45475a,
+        palette_accent: 0x89b4fa,
+        palette_muted: 0xa6adc8,
+        chrome_button: 0x313244,
+        chrome_button_fg: 0xcdd6f4,
+        scrollbar: 0x585b70,
+        scrollbar_hover: 0x89b4fa,
+    },
+    Theme {
+        id: "tokyo-night",
+        name: "Tokyo Night",
+        bg: 0x1a1b26,
+        fg: 0xc0caf5,
+        cursor: 0xc0caf5,
+        ansi: [
+            0x15161e, 0xf7768e, 0x9ece6a, 0xe0af68, 0x7aa2f7, 0xbb9af7, 0x7dcfff, 0xa9b1d6,
+            0x414868, 0xf7768e, 0x9ece6a, 0xe0af68, 0x7aa2f7, 0xbb9af7, 0x7dcfff, 0xc0caf5,
+        ],
+        border: 0x292e42,
+        palette_bg: 0x16161e,
+        palette_surface: 0x24283b,
+        palette_selected: 0x2e3450,
+        palette_accent: 0x7aa2f7,
+        palette_muted: 0x787c99,
+        chrome_button: 0x292e42,
+        chrome_button_fg: 0xc0caf5,
+        scrollbar: 0x414868,
+        scrollbar_hover: 0x7aa2f7,
+    },
+    Theme {
+        id: "dracula",
+        name: "Dracula",
+        bg: 0x282a36,
+        fg: 0xf8f8f2,
+        cursor: 0xf8f8f2,
+        ansi: [
+            0x21222c, 0xff5555, 0x50fa7b, 0xf1fa8c, 0xbd93f9, 0xff79c6, 0x8be9fd, 0xf8f8f2,
+            0x6272a4, 0xff6e6e, 0x69ff94, 0xffffa5, 0xd6acff, 0xff92df, 0xa4ffff, 0xffffff,
+        ],
+        border: 0x44475a,
+        palette_bg: 0x21222c,
+        palette_surface: 0x343746,
+        palette_selected: 0x44475a,
+        palette_accent: 0xbd93f9,
+        palette_muted: 0x6272a4,
+        chrome_button: 0x44475a,
+        chrome_button_fg: 0xf8f8f2,
+        scrollbar: 0x6272a4,
+        scrollbar_hover: 0xbd93f9,
+    },
+    Theme {
+        id: "gruvbox-dark",
+        name: "Gruvbox Dark",
+        bg: 0x282828,
+        fg: 0xebdbb2,
+        cursor: 0xebdbb2,
+        ansi: [
+            0x282828, 0xcc241d, 0x98971a, 0xd79921, 0x458588, 0xb16286, 0x689d6a, 0xa89984,
+            0x928374, 0xfb4934, 0xb8bb26, 0xfabd2f, 0x83a598, 0xd3869b, 0x8ec07c, 0xebdbb2,
+        ],
+        border: 0x504945,
+        palette_bg: 0x1d2021,
+        palette_surface: 0x3c3836,
+        palette_selected: 0x504945,
+        palette_accent: 0xfe8019,
+        palette_muted: 0xa89984,
+        chrome_button: 0x3c3836,
+        chrome_button_fg: 0xebdbb2,
+        scrollbar: 0x665c54,
+        scrollbar_hover: 0xfe8019,
+    },
+    Theme {
+        id: "nord",
+        name: "Nord",
+        bg: 0x2e3440,
+        fg: 0xd8dee9,
+        cursor: 0xd8dee9,
+        ansi: [
+            0x3b4252, 0xbf616a, 0xa3be8c, 0xebcb8b, 0x81a1c1, 0xb48ead, 0x88c0d0, 0xe5e9f0,
+            0x4c566a, 0xbf616a, 0xa3be8c, 0xebcb8b, 0x81a1c1, 0xb48ead, 0x8fbcbb, 0xeceff4,
+        ],
+        border: 0x434c5e,
+        palette_bg: 0x242933,
+        palette_surface: 0x3b4252,
+        palette_selected: 0x4c566a,
+        palette_accent: 0x88c0d0,
+        palette_muted: 0x81a1c1,
+        chrome_button: 0x3b4252,
+        chrome_button_fg: 0xeceff4,
+        scrollbar: 0x4c566a,
+        scrollbar_hover: 0x88c0d0,
+    },
+    Theme {
+        id: "solarized-dark",
+        name: "Solarized Dark",
+        bg: 0x002b36,
+        fg: 0x839496,
+        cursor: 0x93a1a1,
+        ansi: [
+            0x073642, 0xdc322f, 0x859900, 0xb58900, 0x268bd2, 0xd33682, 0x2aa198, 0xeee8d5,
+            0x586e75, 0xcb4b16, 0x586e75, 0x657b83, 0x839496, 0x6c71c4, 0x93a1a1, 0xfdf6e3,
+        ],
+        border: 0x0e4756,
+        palette_bg: 0x00212b,
+        palette_surface: 0x073642,
+        palette_selected: 0x0f4959,
+        palette_accent: 0x268bd2,
+        palette_muted: 0x657b83,
+        chrome_button: 0x073642,
+        chrome_button_fg: 0xeee8d5,
+        scrollbar: 0x586e75,
+        scrollbar_hover: 0x2aa198,
+    },
+    Theme {
+        id: "one-dark",
+        name: "One Dark",
+        bg: 0x282c34,
+        fg: 0xabb2bf,
+        cursor: 0x528bff,
+        ansi: [
+            0x282c34, 0xe06c75, 0x98c379, 0xe5c07b, 0x61afef, 0xc678dd, 0x56b6c2, 0xabb2bf,
+            0x5c6370, 0xe06c75, 0x98c379, 0xe5c07b, 0x61afef, 0xc678dd, 0x56b6c2, 0xffffff,
+        ],
+        border: 0x3e4452,
+        palette_bg: 0x21252b,
+        palette_surface: 0x2c313c,
+        palette_selected: 0x3b4252,
+        palette_accent: 0x61afef,
+        palette_muted: 0x7f848e,
+        chrome_button: 0x353b45,
+        chrome_button_fg: 0xd7dae0,
+        scrollbar: 0x4b5263,
+        scrollbar_hover: 0x61afef,
+    },
+    Theme {
+        id: "catppuccin-latte",
+        name: "Catppuccin Latte",
+        bg: 0xeff1f5,
+        fg: 0x4c4f69,
+        cursor: 0xdc8a78,
+        ansi: [
+            0x5c5f77, 0xd20f39, 0x40a02b, 0xdf8e1d, 0x1e66f5, 0xea76cb, 0x179299, 0xacb0be,
+            0x6c6f85, 0xd20f39, 0x40a02b, 0xdf8e1d, 0x1e66f5, 0xea76cb, 0x179299, 0x4c4f69,
+        ],
+        border: 0xbcc0cc,
+        palette_bg: 0xe6e9ef,
+        palette_surface: 0xdce0e8,
+        palette_selected: 0xccd0da,
+        palette_accent: 0x1e66f5,
+        palette_muted: 0x6c6f85,
+        chrome_button: 0xdce0e8,
+        chrome_button_fg: 0x4c4f69,
+        scrollbar: 0x9ca0b0,
+        scrollbar_hover: 0x1e66f5,
+    },
+];
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FontOption {
+    pub name: String,
+    pub path: Option<PathBuf>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Settings {
+    pub theme_index: usize,
+    pub corner_radius: u32,
+    pub font_family: String,
+    pub font_size: u32,
+    pub line_height_percent: u32,
+    pub scrollback_limit: usize,
+    pub scroll_speed: u32,
+    pub scroll_on_output: bool,
+    pub scroll_on_input: bool,
+    pub show_scrollbar: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            theme_index: 0,
+            corner_radius: 12,
+            font_family: BUNDLED_FONT_NAME.to_owned(),
+            font_size: DEFAULT_FONT_SIZE,
+            line_height_percent: 100,
+            scrollback_limit: 5000,
+            scroll_speed: 3,
+            scroll_on_output: false,
+            scroll_on_input: true,
+            show_scrollbar: true,
+        }
+    }
+}
+
+#[allow(dead_code)]
+impl Settings {
+    pub fn theme(&self) -> &'static Theme {
+        &THEMES[self.theme_index.min(THEMES.len() - 1)]
+    }
+
+    pub fn step_theme(&mut self, delta: isize) {
+        let len = THEMES.len() as isize;
+        let current = self.theme_index as isize;
+        self.theme_index = ((current + delta).rem_euclid(len)) as usize;
+    }
+
+    pub fn step_corner_radius(&mut self, delta: isize) {
+        self.corner_radius = step_preset(CORNER_RADIUS_PRESETS, self.corner_radius, delta);
+    }
+
+    pub fn step_font_size(&mut self, delta: i32) {
+        self.font_size = self
+            .font_size
+            .saturating_add_signed(delta)
+            .clamp(MIN_FONT_SIZE, MAX_FONT_SIZE);
+    }
+
+    pub fn reset_font_size(&mut self) {
+        self.font_size = DEFAULT_FONT_SIZE;
+    }
+
+    pub fn step_line_height(&mut self, delta: isize) {
+        self.line_height_percent =
+            step_preset(LINE_HEIGHT_PRESETS, self.line_height_percent, delta);
+    }
+
+    pub fn step_font_family(&mut self, fonts: &[FontOption], delta: isize) {
+        if fonts.is_empty() {
+            return;
+        }
+        let current = fonts
+            .iter()
+            .position(|font| font.name.eq_ignore_ascii_case(&self.font_family))
+            .unwrap_or(0) as isize;
+        let next = (current + delta).rem_euclid(fonts.len() as isize) as usize;
+        self.font_family = fonts[next].name.clone();
+    }
+
+    pub fn step_scrollback_limit(&mut self, delta: isize) {
+        self.scrollback_limit = step_preset(SCROLLBACK_PRESETS, self.scrollback_limit, delta);
+    }
+
+    pub fn step_scroll_speed(&mut self, delta: i32) {
+        self.scroll_speed = self
+            .scroll_speed
+            .saturating_add_signed(delta)
+            .clamp(MIN_SCROLL_SPEED, MAX_SCROLL_SPEED);
+    }
+
+    pub fn parse(text: &str, fonts: &[FontOption]) -> Self {
+        let mut settings = Self::default();
+        for raw_line in text.lines() {
+            let line = raw_line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let Some((key, value)) = line.split_once('=') else {
+                continue;
+            };
+            let key = key.trim();
+            let value = value.trim();
+            match key {
+                "theme" => {
+                    if let Some(index) = THEMES.iter().position(|theme| {
+                        theme.id.eq_ignore_ascii_case(value)
+                            || theme.name.eq_ignore_ascii_case(value)
+                    }) {
+                        settings.theme_index = index;
+                    }
+                }
+                "corner_radius" => {
+                    if let Ok(radius) = value.parse::<u32>() {
+                        settings.corner_radius = radius.min(24);
+                    }
+                }
+                "font_family" => {
+                    if let Some(font) = fonts
+                        .iter()
+                        .find(|font| font.name.eq_ignore_ascii_case(value))
+                    {
+                        settings.font_family = font.name.clone();
+                    }
+                }
+                "font_size" => {
+                    if let Ok(size) = value.parse::<u32>() {
+                        settings.font_size = size.clamp(MIN_FONT_SIZE, MAX_FONT_SIZE);
+                    }
+                }
+                "line_height_percent" => {
+                    if let Ok(pct) = value.parse::<u32>() {
+                        settings.line_height_percent = pct.clamp(90, 200);
+                    }
+                }
+                "scrollback_limit" => {
+                    if let Ok(limit) = value.parse::<usize>() {
+                        settings.scrollback_limit = limit.min(100_000);
+                    }
+                }
+                "scroll_speed" => {
+                    if let Ok(speed) = value.parse::<u32>() {
+                        settings.scroll_speed = speed.clamp(MIN_SCROLL_SPEED, MAX_SCROLL_SPEED);
+                    }
+                }
+                "scroll_on_output" => {
+                    if let Ok(flag) = value.parse::<bool>() {
+                        settings.scroll_on_output = flag;
+                    }
+                }
+                "scroll_on_input" => {
+                    if let Ok(flag) = value.parse::<bool>() {
+                        settings.scroll_on_input = flag;
+                    }
+                }
+                "show_scrollbar" => {
+                    if let Ok(flag) = value.parse::<bool>() {
+                        settings.show_scrollbar = flag;
+                    }
+                }
+                _ => {}
+            }
+        }
+        settings
+    }
+
+    pub fn serialize(&self) -> String {
+        format!(
+            "theme={}\ncorner_radius={}\nfont_family={}\nfont_size={}\nline_height_percent={}\nscrollback_limit={}\nscroll_speed={}\nscroll_on_output={}\nscroll_on_input={}\nshow_scrollbar={}\n",
+            self.theme().id,
+            self.corner_radius,
+            self.font_family,
+            self.font_size,
+            self.line_height_percent,
+            self.scrollback_limit,
+            self.scroll_speed,
+            self.scroll_on_output,
+            self.scroll_on_input,
+            self.show_scrollbar,
+        )
+    }
+
+    pub fn load(fonts: &[FontOption]) -> Self {
+        let Some(path) = config_path() else {
+            return Self::default();
+        };
+        match fs::read_to_string(path) {
+            Ok(content) => Self::parse(&content, fonts),
+            Err(_) => Self::default(),
+        }
+    }
+
+    pub fn save(&self) {
+        let Some(path) = config_path() else {
+            return;
+        };
+        if let Some(parent) = path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        let _ = fs::write(path, self.serialize());
+    }
+}
+
+#[allow(dead_code)]
+fn step_preset<T: Copy + Ord>(presets: &[T], current: T, delta: isize) -> T {
+    if presets.is_empty() {
+        return current;
+    }
+    let idx = presets
+        .iter()
+        .position(|&item| item == current)
+        .unwrap_or_else(|| {
+            presets
+                .iter()
+                .position(|&item| item > current)
+                .unwrap_or(presets.len() - 1)
+        }) as isize;
+    let next = (idx + delta).rem_euclid(presets.len() as isize) as usize;
+    presets[next]
+}
+
+fn config_path() -> Option<PathBuf> {
+    if let Some(dir) = env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
+        return Some(PathBuf::from(dir).join("termite").join("config"));
+    }
+    env::var_os("HOME").filter(|v| !v.is_empty()).map(|home| {
+        PathBuf::from(home)
+            .join(".config")
+            .join("termite")
+            .join("config")
+    })
+}
+
+pub fn discover_fonts() -> Vec<FontOption> {
+    let mut seen = HashSet::new();
+    seen.insert(BUNDLED_FONT_NAME.to_ascii_lowercase());
+
+    let mut discovered = Vec::new();
+    for dir in font_search_dirs() {
+        scan_font_dir(&dir, 0, &mut seen, &mut discovered);
+    }
+
+    discovered.sort_by_key(|a| a.name.to_lowercase());
+
+    let mut fonts = Vec::with_capacity(discovered.len() + 1);
+    fonts.push(FontOption {
+        name: BUNDLED_FONT_NAME.to_owned(),
+        path: None,
+    });
+    fonts.extend(discovered);
+    fonts
+}
+
+fn font_search_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    #[cfg(target_os = "linux")]
+    {
+        dirs.push(PathBuf::from("/usr/share/fonts"));
+        dirs.push(PathBuf::from("/usr/local/share/fonts"));
+        if let Some(data_home) = env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()) {
+            dirs.push(PathBuf::from(data_home).join("fonts"));
+        } else if let Some(home) = env::var_os("HOME").filter(|v| !v.is_empty()) {
+            dirs.push(PathBuf::from(home).join(".local/share/fonts"));
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        dirs.push(PathBuf::from("/System/Library/Fonts"));
+        dirs.push(PathBuf::from("/Library/Fonts"));
+        if let Some(home) = env::var_os("HOME").filter(|v| !v.is_empty()) {
+            dirs.push(PathBuf::from(home).join("Library/Fonts"));
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        dirs.push(PathBuf::from(r"C:\Windows\Fonts"));
+    }
+    dirs
+}
+
+fn scan_font_dir(dir: &Path, depth: usize, seen: &mut HashSet<String>, out: &mut Vec<FontOption>) {
+    const MAX_DEPTH: usize = 5;
+    if depth > MAX_DEPTH {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if file_type.is_dir() {
+            scan_font_dir(&path, depth + 1, seen, out);
+            continue;
+        }
+        if !file_type.is_file() {
+            continue;
+        }
+        let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+            continue;
+        };
+        if !ext.eq_ignore_ascii_case("ttf") && !ext.eq_ignore_ascii_case("otf") {
+            continue;
+        }
+        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        if !is_regular_monospace_stem(stem) {
+            continue;
+        }
+        let display = format_font_name(stem);
+        if display.is_empty() {
+            continue;
+        }
+        if seen.insert(display.to_ascii_lowercase()) {
+            out.push(FontOption {
+                name: display,
+                path: Some(path),
+            });
+        }
+    }
+}
+
+fn is_regular_monospace_stem(stem: &str) -> bool {
+    const MONO_HINTS: &[&str] = &[
+        "mono",
+        "code",
+        "hack",
+        "consola",
+        "menlo",
+        "courier",
+        "cascadia",
+        "jetbrains",
+        "iosevka",
+        "inconsolata",
+        "meslo",
+        "victor",
+        "geistmono",
+        "firacode",
+        "firamono",
+        "sourcecodepro",
+    ];
+    const EXCLUDE: &[&str] = &[
+        "bold",
+        "italic",
+        "oblique",
+        "light",
+        "thin",
+        "medium",
+        "semibold",
+        "extralight",
+        "extrabold",
+        "black",
+        "condensed",
+        "emoji",
+        "signwriting",
+        "typewriter",
+    ];
+    let lower = stem.to_ascii_lowercase();
+    MONO_HINTS.iter().any(|hint| lower.contains(hint))
+        && !EXCLUDE.iter().any(|bad| lower.contains(bad))
+}
+
+fn format_font_name(stem: &str) -> String {
+    let base = match stem.find('[') {
+        Some(idx) => &stem[..idx],
+        None => stem,
+    };
+    let base = base
+        .strip_suffix("-Regular")
+        .or_else(|| base.strip_suffix("_Regular"))
+        .or_else(|| base.strip_suffix("Regular"))
+        .unwrap_or(base)
+        .trim_end_matches(['-', '_']);
+
+    let chars: Vec<char> = base.chars().collect();
+    let mut out = String::with_capacity(base.len() + 8);
+    for i in 0..chars.len() {
+        let ch = chars[i];
+        if ch == '-' || ch == '_' {
+            if !out.ends_with(' ') && !out.is_empty() {
+                out.push(' ');
+            }
+            continue;
+        }
+        if i > 0 && ch.is_ascii_uppercase() {
+            let prev = chars[i - 1];
+            let next_is_lower = chars.get(i + 1).is_some_and(|c| c.is_ascii_lowercase());
+            if (prev.is_ascii_lowercase() || (prev.is_ascii_uppercase() && next_is_lower))
+                && !out.ends_with(' ')
+                && !out.is_empty()
+            {
+                out.push(' ');
+            }
+        }
+        out.push(ch);
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_parse_and_serialize_round_trip() {
+        let fonts = vec![
+            FontOption {
+                name: BUNDLED_FONT_NAME.to_owned(),
+                path: None,
+            },
+            FontOption {
+                name: "Hack".to_owned(),
+                path: Some(PathBuf::from("/usr/share/fonts/Hack-Regular.ttf")),
+            },
+        ];
+
+        let settings = Settings {
+            theme_index: 2,
+            corner_radius: 16,
+            font_family: "Hack".to_owned(),
+            font_size: 16,
+            line_height_percent: 120,
+            scrollback_limit: 10000,
+            scroll_speed: 5,
+            scroll_on_output: true,
+            scroll_on_input: false,
+            show_scrollbar: false,
+        };
+
+        let serialized = settings.serialize();
+        let reparsed = Settings::parse(&serialized, &fonts);
+        assert_eq!(reparsed, settings);
+    }
+
+    #[test]
+    fn settings_parse_clamps_invalid_values_and_falls_back_gracefully() {
+        let fonts = vec![FontOption {
+            name: BUNDLED_FONT_NAME.to_owned(),
+            path: None,
+        }];
+        let input = "\
+            # comment\n\
+            theme=does-not-exist\n\
+            corner_radius=999\n\
+            font_family=MissingFont\n\
+            font_size=2\n\
+            line_height_percent=500\n\
+            scrollback_limit=9999999\n\
+            scroll_speed=0\n\
+            scroll_on_output=not-a-bool\n";
+        let parsed = Settings::parse(input, &fonts);
+
+        assert_eq!(parsed.theme_index, 0);
+        assert_eq!(parsed.corner_radius, 24);
+        assert_eq!(parsed.font_family, BUNDLED_FONT_NAME);
+        assert_eq!(parsed.font_size, MIN_FONT_SIZE);
+        assert_eq!(parsed.line_height_percent, 200);
+        assert_eq!(parsed.scrollback_limit, 100_000);
+        assert_eq!(parsed.scroll_speed, MIN_SCROLL_SPEED);
+        assert!(!parsed.scroll_on_output);
+    }
+
+    #[test]
+    fn stepping_helpers_cycle_presets_and_themes() {
+        let mut settings = Settings::default();
+        assert_eq!(settings.theme().id, "termite-dark");
+        settings.step_theme(1);
+        assert_eq!(settings.theme().id, "catppuccin-mocha");
+        settings.step_theme(-1);
+        assert_eq!(settings.theme().id, "termite-dark");
+        settings.step_theme(-1);
+        assert_eq!(settings.theme().id, THEMES.last().unwrap().id);
+
+        settings.corner_radius = 12;
+        settings.step_corner_radius(1);
+        assert_eq!(settings.corner_radius, 16);
+        settings.step_corner_radius(-2);
+        assert_eq!(settings.corner_radius, 8);
+
+        settings.line_height_percent = 100;
+        settings.step_line_height(1);
+        assert_eq!(settings.line_height_percent, 110);
+        settings.step_line_height(-1);
+        assert_eq!(settings.line_height_percent, 100);
+
+        settings.scrollback_limit = 5000;
+        settings.step_scrollback_limit(1);
+        assert_eq!(settings.scrollback_limit, 10000);
+        settings.step_scrollback_limit(-1);
+        assert_eq!(settings.scrollback_limit, 5000);
+
+        settings.step_font_size(4);
+        assert_eq!(settings.font_size, 24);
+        settings.step_font_size(-100);
+        assert_eq!(settings.font_size, MIN_FONT_SIZE);
+        settings.reset_font_size();
+        assert_eq!(settings.font_size, DEFAULT_FONT_SIZE);
+
+        settings.step_scroll_speed(100);
+        assert_eq!(settings.scroll_speed, MAX_SCROLL_SPEED);
+        settings.step_scroll_speed(-100);
+        assert_eq!(settings.scroll_speed, MIN_SCROLL_SPEED);
+
+        let fonts = vec![
+            FontOption {
+                name: BUNDLED_FONT_NAME.to_owned(),
+                path: None,
+            },
+            FontOption {
+                name: "Hack".to_owned(),
+                path: None,
+            },
+        ];
+        settings.step_font_family(&fonts, 1);
+        assert_eq!(settings.font_family, "Hack");
+        settings.step_font_family(&fonts, -1);
+        assert_eq!(settings.font_family, BUNDLED_FONT_NAME);
+    }
+
+    #[test]
+    fn discover_fonts_includes_bundled_font_first_and_formats_names() {
+        let fonts = discover_fonts();
+        assert!(!fonts.is_empty());
+        assert_eq!(fonts[0].name, BUNDLED_FONT_NAME);
+        assert!(fonts[0].path.is_none());
+
+        assert_eq!(format_font_name("IBMPlexMono-Regular"), "IBM Plex Mono");
+        assert_eq!(format_font_name("Hack-Regular"), "Hack");
+        assert_eq!(format_font_name("UbuntuMono[wght]"), "Ubuntu Mono");
+    }
+}
