@@ -4,17 +4,14 @@ use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::window::{CursorIcon, ResizeDirection, Window};
 
 pub const RESIZE_MARGIN: f64 = 6.0;
-pub const DRAG_STRIP_H: f64 = 30.0;
-pub const HOT_W: f64 = 110.0;
-pub const HOT_H: f64 = 38.0;
+const CONTROLS_WIDTH: u32 = 110;
+pub const CONTROLS_HEIGHT: u32 = 38;
 pub const ROUNDED_CORNERS: bool = true;
 // Corner radius for the transparent window frame and transient controls.
 pub const CORNER_RADIUS: u32 = 12;
 pub const FADE_MS: u64 = 150;
 // Window transparency enables alpha-masked rounded corners on Wayland/X11.
 pub const TRANSPARENT: bool = true;
-pub const CONTENT_PADDING: u32 = 6;
-pub const CONTENT_TOP: u32 = DRAG_STRIP_H as u32 + CONTENT_PADDING;
 
 const BUTTON_WIDTH: u32 = 28;
 const BUTTON_HEIGHT: u32 = 26;
@@ -170,6 +167,7 @@ impl WindowChrome {
     pub fn hit_target(
         &self,
         size: PhysicalSize<u32>,
+        cell_width: u32,
         now: Instant,
         mouse_reporting: bool,
     ) -> HitTarget {
@@ -188,7 +186,10 @@ impl WindowChrome {
                 return HitTarget::Button(rect.button);
             }
         }
-        if !mouse_reporting && in_drag_strip(position, size) {
+        if !mouse_reporting
+            && position.y < f64::from(cell_width)
+            && position.x < f64::from(Self::controls_left(size))
+        {
             return HitTarget::Drag;
         }
         HitTarget::Content
@@ -197,10 +198,11 @@ impl WindowChrome {
     pub fn cursor_icon(
         &self,
         size: PhysicalSize<u32>,
+        cell_width: u32,
         now: Instant,
         mouse_reporting: bool,
     ) -> CursorIcon {
-        match self.hit_target(size, now, mouse_reporting) {
+        match self.hit_target(size, cell_width, now, mouse_reporting) {
             HitTarget::Resize(direction) => direction.into(),
             HitTarget::Button(_) => CursorIcon::Pointer,
             HitTarget::Drag => CursorIcon::Move,
@@ -210,6 +212,10 @@ impl WindowChrome {
 
     pub fn button_rects(size: PhysicalSize<u32>) -> [ButtonRect; 3] {
         button_rects(size)
+    }
+
+    pub fn controls_left(size: PhysicalSize<u32>) -> u32 {
+        size.width.saturating_sub(CONTROLS_WIDTH)
     }
 
     pub fn hovered_button(&self, size: PhysicalSize<u32>, now: Instant) -> Option<ChromeButton> {
@@ -367,19 +373,19 @@ impl ScrollbarRect {
 
 pub fn scrollbar_rect(
     size: PhysicalSize<u32>,
+    cell_width: u32,
     rows: usize,
     scrollback_len: usize,
     scroll_offset: usize,
 ) -> Option<ScrollbarRect> {
-    if scrollback_len == 0 || size.width <= 24 || size.height <= CONTENT_TOP + CONTENT_PADDING + 28
-    {
+    let track_height = size.height.saturating_sub(cell_width.saturating_mul(2));
+    if scrollback_len == 0 || size.width <= 24 || track_height <= 28 {
         return None;
     }
 
     let track_width = 6;
     let track_x = size.width - (RESIZE_MARGIN as u32) - track_width - 2;
-    let track_y = CONTENT_TOP;
-    let track_height = size.height - CONTENT_TOP - CONTENT_PADDING;
+    let track_y = cell_width;
     let rows = rows.max(1);
     let total_lines = scrollback_len + rows;
     let thumb_height = ((rows as f64 / total_lines as f64) * f64::from(track_height))
@@ -403,8 +409,9 @@ pub fn scrollbar_rect(
 pub fn content_grid(size: PhysicalSize<u32>, cell_size: (u32, u32)) -> (usize, usize) {
     let cell_w = cell_size.0.max(1);
     let cell_h = cell_size.1.max(1);
-    let content_width = size.width.saturating_sub(cell_w.saturating_mul(2));
-    let content_height = size.height.saturating_sub(CONTENT_TOP + CONTENT_PADDING);
+    let total_padding = cell_w.saturating_mul(2);
+    let content_width = size.width.saturating_sub(total_padding);
+    let content_height = size.height.saturating_sub(total_padding);
     (
         (content_width / cell_w).max(1) as usize,
         (content_height / cell_h).max(1) as usize,
@@ -418,7 +425,7 @@ pub fn terminal_cell(
     let cell_w = cell_size.0.max(1);
     let cell_h = cell_size.1.max(1);
     let x = position.x - f64::from(cell_w);
-    let y = position.y - f64::from(CONTENT_TOP);
+    let y = position.y - f64::from(cell_w);
     if x < 0.0 || y < 0.0 {
         return None;
     }
@@ -429,23 +436,16 @@ pub fn terminal_cell(
 }
 
 fn in_hot_corner(position: PhysicalPosition<f64>, size: PhysicalSize<u32>) -> bool {
-    position.x >= f64::from(size.width) - HOT_W
-        && position.x < f64::from(size.width) - RESIZE_MARGIN
-        && position.y >= RESIZE_MARGIN
-        && position.y <= HOT_H
-}
-
-fn in_drag_strip(position: PhysicalPosition<f64>, size: PhysicalSize<u32>) -> bool {
-    position.x >= RESIZE_MARGIN
-        && position.x < f64::from(size.width) - HOT_W
-        && position.y >= RESIZE_MARGIN
-        && position.y <= DRAG_STRIP_H
+    position.x >= f64::from(WindowChrome::controls_left(size))
+        && position.x < f64::from(size.width)
+        && position.y >= 0.0
+        && position.y < f64::from(CONTROLS_HEIGHT)
 }
 
 fn button_rects(size: PhysicalSize<u32>) -> [ButtonRect; 3] {
     let total_width = BUTTON_WIDTH * 3 + BUTTON_GAP * 2;
     let start_x = size.width.saturating_sub(total_width + BUTTON_RIGHT_INSET);
-    let y = ((HOT_H as u32).saturating_sub(BUTTON_HEIGHT)) / 2;
+    let y = (CONTROLS_HEIGHT - BUTTON_HEIGHT) / 2;
     [
         ButtonRect {
             button: ChromeButton::Minimize,
@@ -520,7 +520,7 @@ mod tests {
             let mut chrome = WindowChrome::new(now);
             chrome.cursor_moved(PhysicalPosition::new(x, y), size(), now);
             assert_eq!(
-                chrome.hit_target(size(), now, false),
+                chrome.hit_target(size(), 12, now, false),
                 HitTarget::Resize(expected)
             );
         }
@@ -529,19 +529,18 @@ mod tests {
     }
 
     #[test]
-    fn reserves_the_top_strip_and_hot_corner_away_from_terminal_cells() {
+    fn top_padding_drags_without_blocking_the_first_terminal_row() {
         let now = Instant::now();
         let mut chrome = WindowChrome::new(now);
-        chrome.cursor_moved(PhysicalPosition::new(300.0, 20.0), size(), now);
-        assert_eq!(chrome.hit_target(size(), now, false), HitTarget::Drag);
-        assert_eq!(chrome.hit_target(size(), now, true), HitTarget::Content);
+        chrome.cursor_moved(PhysicalPosition::new(300.0, 10.0), size(), now);
+        assert_eq!(chrome.hit_target(size(), 12, now, false), HitTarget::Drag);
+        assert_eq!(chrome.hit_target(size(), 12, now, true), HitTarget::Content);
 
         let now = Instant::now();
-        chrome.cursor_moved(PhysicalPosition::new(100.0, 50.0), size(), now);
-        assert_eq!(chrome.hit_target(size(), now, false), HitTarget::Content);
+        chrome.cursor_moved(PhysicalPosition::new(300.0, 12.0), size(), now);
         assert_eq!(
-            terminal_cell(PhysicalPosition::new(12.0, CONTENT_TOP as f64), (12, 24)),
-            Some((0, 0))
+            chrome.hit_target(size(), 12, now, false),
+            HitTarget::Content
         );
     }
 
@@ -555,11 +554,14 @@ mod tests {
             f64::from(rect.y + rect.height / 2),
         );
         chrome.cursor_moved(pointer, size(), now);
-        assert_eq!(chrome.hit_target(size(), now, false), HitTarget::Content);
+        assert_eq!(
+            chrome.hit_target(size(), 12, now, false),
+            HitTarget::Content
+        );
 
         let visible_at = now + Duration::from_millis(FADE_MS + 1);
         assert_eq!(
-            chrome.hit_target(size(), visible_at, false),
+            chrome.hit_target(size(), 12, visible_at, false),
             HitTarget::Button(ChromeButton::Minimize)
         );
 
@@ -568,6 +570,7 @@ mod tests {
         assert_eq!(
             chrome.hit_target(
                 size(),
+                12,
                 visible_at + Duration::from_millis(FADE_MS + 1),
                 false
             ),
@@ -579,7 +582,7 @@ mod tests {
     fn double_click_on_drag_strip_is_detected() {
         let now = Instant::now();
         let mut chrome = WindowChrome::new(now);
-        chrome.cursor_moved(PhysicalPosition::new(300.0, 20.0), size(), now);
+        chrome.cursor_moved(PhysicalPosition::new(300.0, 10.0), size(), now);
 
         assert!(!chrome.drag_click_is_double(now));
         assert!(chrome.drag_click_is_double(now + Duration::from_millis(200)));
@@ -587,33 +590,30 @@ mod tests {
     }
 
     #[test]
-    fn content_grid_uses_one_cell_horizontal_inset_and_fixed_vertical_strip() {
-        assert_eq!(content_grid(size(), (12, 24)), (64, 23));
+    fn content_grid_uses_one_character_width_of_padding_on_every_side() {
+        assert_eq!(content_grid(size(), (12, 24)), (64, 24));
+        assert_eq!(content_grid(PhysicalSize::new(72, 72), (12, 24)), (4, 2));
         assert_eq!(
-            terminal_cell(
-                PhysicalPosition::new(11.0, f64::from(CONTENT_TOP)),
-                (12, 24)
-            ),
+            terminal_cell(PhysicalPosition::new(11.0, 12.0), (12, 24)),
             None
         );
         assert_eq!(
-            terminal_cell(
-                PhysicalPosition::new(12.0, f64::from(CONTENT_TOP)),
-                (12, 24)
-            ),
+            terminal_cell(PhysicalPosition::new(12.0, 12.0), (12, 24)),
             Some((0, 0))
         );
         assert_eq!(
-            terminal_cell(PhysicalPosition::new(12.0, 35.0), (12, 24)),
+            terminal_cell(PhysicalPosition::new(12.0, 11.0), (12, 24)),
             None
         );
     }
 
     #[test]
     fn scrollbar_geometry_avoids_resize_margin_and_roundtrips_offsets() {
-        assert_eq!(scrollbar_rect(size(), 23, 0, 0), None);
+        assert_eq!(scrollbar_rect(size(), 12, 24, 0, 0), None);
 
-        let bottom = scrollbar_rect(size(), 23, 200, 0).expect("scrollbar should appear");
+        let bottom = scrollbar_rect(size(), 12, 24, 200, 0).expect("scrollbar should appear");
+        assert_eq!(bottom.track_y, 12);
+        assert_eq!(bottom.track_y + bottom.track_height, size().height - 12);
         assert!(
             f64::from(bottom.track_x + bottom.track_width)
                 <= f64::from(size().width) - RESIZE_MARGIN
@@ -623,7 +623,7 @@ mod tests {
             bottom.track_y + bottom.track_height
         );
 
-        let top = scrollbar_rect(size(), 23, 200, 200).expect("scrollbar should appear");
+        let top = scrollbar_rect(size(), 12, 24, 200, 200).expect("scrollbar should appear");
         assert_eq!(top.thumb_y, top.track_y);
 
         let top_center_y = f64::from(top.thumb_y) + f64::from(top.thumb_height) * 0.5;

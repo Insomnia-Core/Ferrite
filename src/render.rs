@@ -12,7 +12,7 @@ use crate::settings::{FontOption, Settings, BUNDLED_FONT_NAME, DEFAULT_FONT_SIZE
 use crate::surface::WindowSurface;
 use crate::terminal::Terminal;
 use crate::window_chrome::{
-    scrollbar_rect, ChromeButton, WindowChrome, CONTENT_TOP, ROUNDED_CORNERS,
+    scrollbar_rect, ChromeButton, WindowChrome, CONTROLS_HEIGHT, ROUNDED_CORNERS,
 };
 
 const UI_ICON_SIZE: f32 = 20.0;
@@ -185,7 +185,7 @@ impl Renderer {
                 };
                 canvas.fill_rect(
                     cell_width + col * cell_width,
-                    CONTENT_TOP as usize + row * cell_height,
+                    cell_width + row * cell_height,
                     cell_width,
                     cell_height,
                     background,
@@ -211,7 +211,7 @@ impl Renderer {
                     cell.fg.resolve(theme, cell.bold)
                 };
                 let left = cell_width + col * cell_width;
-                let top = CONTENT_TOP as usize + row * cell_height;
+                let top = cell_width + row * cell_height;
 
                 if is_nerd_font_icon(cell.ch) {
                     let can_span_two = col + 1 < cols
@@ -267,6 +267,7 @@ impl Renderer {
         if ctx.settings.show_scrollbar && !ctx.terminal.in_alt_screen() {
             if let Some(sb) = scrollbar_rect(
                 ctx.size,
+                cell_width as u32,
                 ctx.terminal.rows(),
                 ctx.terminal.scrollback_len(),
                 ctx.terminal.scroll_offset(),
@@ -308,6 +309,19 @@ impl Renderer {
 
         let opacity = ctx.chrome.opacity(ctx.now);
         if opacity > 0.01 {
+            let left = WindowChrome::controls_left(ctx.size) as usize;
+            let width = (ctx.size.width as usize).saturating_sub(left);
+            let mut canvas = Canvas {
+                pixels,
+                width: pixel_width,
+                height: pixel_height,
+            };
+            for y in 0..CONTROLS_HEIGHT {
+                let coverage = 1.0 - y as f32 / (CONTROLS_HEIGHT - 1) as f32;
+                let alpha = (255.0 * opacity * coverage).round() as u8;
+                canvas.fill_rect_alpha(left, y as usize, width, 1, theme.bg, alpha);
+            }
+
             let hovered = ctx.chrome.hovered_button(ctx.size, ctx.now);
             let ui_line_metrics = self
                 .fallback_font
@@ -1547,7 +1561,7 @@ mod tests {
 
         let col1_left = cell_w as usize * 2;
         let col1_right = col1_left + cell_w as usize;
-        let row0_top = CONTENT_TOP as usize;
+        let row0_top = cell_w as usize;
         let row0_bottom = row0_top + cell_h as usize;
         let bg_pixel = opaque(theme.bg);
         let mut spanned_pixels = 0;
@@ -1591,7 +1605,7 @@ mod tests {
     }
 
     #[test]
-    fn chrome_buttons_render_without_box_and_change_color_on_hover() {
+    fn chrome_buttons_overlay_a_vertical_gradient_and_change_color_on_hover() {
         use std::time::Duration;
         use winit::dpi::PhysicalPosition;
 
@@ -1599,12 +1613,14 @@ mod tests {
         let fonts = crate::settings::discover_fonts();
         let settings = Settings::default();
         let theme = settings.theme();
-        let terminal = Terminal::new(40, 12);
         let palette = CommandPalette::new();
 
         let w = 800_u32;
         let h = 600_u32;
         let size = PhysicalSize::new(w, h);
+        let (cols, rows) = crate::window_chrome::content_grid(size, renderer.cell_size());
+        let mut terminal = Terminal::new(cols, rows);
+        terminal.feed(b"\x1b[44m\x1b[2J");
         let rects = WindowChrome::button_rects(size);
         let min_rect = rects[0];
         let close_rect = rects[2];
@@ -1638,14 +1654,21 @@ mod tests {
         };
         renderer.render_frame(&mut pixels_min, w as usize, h as usize, true, &ctx_min);
 
-        // No containing box: button rect corner pixel remains pure background.
+        let panel_left = WindowChrome::controls_left(size) as usize;
+        let content_top = renderer.cell_size().0 as usize;
+        let sample = |x, y| pixels_min[y * w as usize + x];
+        assert_eq!(sample(panel_left - 1, content_top), opaque(theme.ansi[4]));
         assert_eq!(
-            pixels_min[close_rect.y as usize * w as usize + close_rect.x as usize],
-            opaque(theme.bg)
+            sample(panel_left, content_top),
+            blend(
+                theme.bg,
+                opaque(theme.ansi[4]),
+                (255.0 * (1.0 - content_top as f32 / (CONTROLS_HEIGHT - 1) as f32)).round() as u8,
+            )
         );
         assert_eq!(
-            pixels_min[min_rect.y as usize * w as usize + min_rect.x as usize],
-            opaque(theme.bg)
+            sample(panel_left, CONTROLS_HEIGHT as usize - 1),
+            opaque(theme.ansi[4])
         );
 
         // Hover over Close button -> Close icon shifts to theme.ansi[9] red instead of muted.
@@ -1674,10 +1697,10 @@ mod tests {
         };
         renderer.render_frame(&mut pixels_close, w as usize, h as usize, true, &ctx_close);
 
-        // Box corner stays background even when hovered.
+        // Hover changes the icon, while the shared panel stays the same.
         assert_eq!(
-            pixels_close[close_rect.y as usize * w as usize + close_rect.x as usize],
-            opaque(theme.bg)
+            pixels_close[content_top * w as usize + panel_left],
+            sample(panel_left, content_top)
         );
 
         let mut close_pixels_min = Vec::new();
@@ -1730,7 +1753,7 @@ mod tests {
         };
         renderer.render_frame(&mut pixels, w as usize, h as usize, true, &ctx);
 
-        let top = CONTENT_TOP as usize;
+        let top = cell_w as usize;
         let left = cell_w as usize;
         assert_eq!(pixels[top * w as usize + (left - 1)], opaque(theme.bg));
         assert_eq!(pixels[(top - 1) * w as usize + left], opaque(theme.bg));
@@ -1773,7 +1796,7 @@ mod tests {
         renderer.render_frame(&mut pixels, w as usize, h as usize, true, &ctx);
 
         let x = cell_w as usize + cell_w as usize + cell_w as usize / 2;
-        let y = CONTENT_TOP as usize + cell_h as usize / 2;
+        let y = cell_w as usize + cell_h as usize / 2;
         assert_eq!(
             pixels[y * w as usize + x],
             opaque(settings.theme().palette_selected)

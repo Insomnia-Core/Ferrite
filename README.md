@@ -14,8 +14,9 @@ Ferrite is a small Rust-based graphical terminal emulator.
 - Resizes the terminal grid and PTY when the window is resized or font size
   changes.
 - Uses a borderless window with true anti-aliased transparent rounded corners
-  (flat when maximized or fullscreen), invisible edge resize handles, and a
-  reserved top drag strip. The top-right controls fade in on hover.
+  (flat when maximized or fullscreen), invisible edge resize handles, and one
+  character's width of padding on all sides. Hover over the top-right corner
+  to reveal the window controls in a fading overlay.
 - Supports scrollable terminal history with an interactive scrollbar, mouse
   wheel scrolling, `Shift+PageUp`/`Shift+PageDown`/`Shift+Home`/`Shift+End`,
   and alternate screen buffers (`?47`/`?1047`/`?1049`).
@@ -32,7 +33,7 @@ Ferrite is a small Rust-based graphical terminal emulator.
 - Supports quick font zoom with `Ctrl+=` / `Ctrl+-` / `Ctrl+0`.
 - Supports basic xterm mouse reporting (1000/1002/1003 with SGR 1006).
 
-Double-click the top strip to maximize/restore. Press `Super+Shift+F` to toggle
+Double-click the top padding to maximize/restore. Press `Super+Shift+F` to toggle
 native borderless fullscreen.
 
 This is a lightweight terminal emulator and does not yet provide full Unicode

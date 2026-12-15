@@ -5,7 +5,6 @@ use crate::settings::{
     discover_shells, FontOption, Settings, ShellOption, DEFAULT_WINDOW_HEIGHT,
     DEFAULT_WINDOW_WIDTH, SCROLLBACK_PRESETS, THEMES, WINDOW_SIZE_PRESETS,
 };
-use crate::window_chrome::CONTENT_TOP;
 
 pub const PALETTE_MAX_VISIBLE_ROWS: usize = 8;
 
@@ -353,7 +352,7 @@ impl PaletteLayout {
         let win_h = window_size.height.max(1);
         let modal_width = win_w.saturating_sub(24).clamp(240, 580).min(win_w);
         let modal_x = (win_w.saturating_sub(modal_width)) / 2;
-        let modal_y = (CONTENT_TOP + 12).min(win_h.saturating_sub(120));
+        let modal_y = 48.min(win_h.saturating_sub(120));
 
         let inner_w = modal_width.saturating_sub(padding * 2);
         let available_h = win_h.saturating_sub(modal_y + 12);

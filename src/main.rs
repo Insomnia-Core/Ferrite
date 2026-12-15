@@ -104,6 +104,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                 if chrome.pointer().is_some() {
                     window.set_cursor_icon(chrome.cursor_icon(
                         window.inner_size(),
+                        renderer.cell_size().0,
                         Instant::now(),
                         terminal.mouse_modes().enabled(),
                     ));
@@ -127,9 +128,12 @@ fn main() -> Result<(), Box<dyn Error>> {
                 }
                 WindowEvent::CursorMoved { position, .. } => {
                     let size = window.inner_size();
+                    let cell_width = renderer.cell_size().0;
                     if !palette.is_open() {
                         if let Some(grab_offset) = scrollbar_drag {
-                            if let Some(sb) = current_scrollbar(size, &terminal, &settings) {
+                            if let Some(sb) =
+                                current_scrollbar(size, cell_width, &terminal, &settings)
+                            {
                                 let center_y =
                                     position.y - grab_offset + f64::from(sb.thumb_height) * 0.5;
                                 let offset =
@@ -156,7 +160,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                     let now = Instant::now();
                     chrome.cursor_moved(position, size, now);
                     let modes = terminal.mouse_modes();
-                    let target_hit = chrome.hit_target(size, now, modes.enabled());
+                    let target_hit = chrome.hit_target(size, cell_width, now, modes.enabled());
 
                     if palette.is_open() {
                         scrollbar_hovered = false;
@@ -164,19 +168,19 @@ fn main() -> Result<(), Box<dyn Error>> {
                         window.set_cursor_icon(if target_hit == HitTarget::Content {
                             CursorIcon::Default
                         } else {
-                            chrome.cursor_icon(size, now, false)
+                            chrome.cursor_icon(size, cell_width, now, false)
                         });
                         window.request_redraw();
                         return;
                     }
 
                     scrollbar_hovered = target_hit == HitTarget::Content
-                        && current_scrollbar(size, &terminal, &settings)
+                        && current_scrollbar(size, cell_width, &terminal, &settings)
                             .is_some_and(|sb| sb.contains_track(position));
                     window.set_cursor_icon(if scrollbar_hovered {
                         CursorIcon::Default
                     } else {
-                        chrome.cursor_icon(size, now, modes.enabled())
+                        chrome.cursor_icon(size, cell_width, now, modes.enabled())
                     });
                     window.request_redraw();
 
@@ -213,8 +217,9 @@ fn main() -> Result<(), Box<dyn Error>> {
                 WindowEvent::MouseInput { state, button, .. } => {
                     let now = Instant::now();
                     let size = window.inner_size();
+                    let cell_width = renderer.cell_size().0;
                     let modes = terminal.mouse_modes();
-                    let target_hit = chrome.hit_target(size, now, modes.enabled());
+                    let target_hit = chrome.hit_target(size, cell_width, now, modes.enabled());
 
                     if button == MouseButton::Left && state == ElementState::Pressed {
                         match target_hit {
@@ -269,7 +274,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                                 }
                                 if let (Some(position), Some(sb)) = (
                                     chrome.pointer(),
-                                    current_scrollbar(size, &terminal, &settings),
+                                    current_scrollbar(size, cell_width, &terminal, &settings),
                                 ) {
                                     if sb.contains_track(position) {
                                         if sb.contains_thumb(position) {
@@ -711,7 +716,7 @@ fn clamped_selection_cell(
     let cell_width = f64::from(cell_size.0.max(1));
     let cell_height = f64::from(cell_size.1.max(1));
     let col = ((position.x - cell_width) / cell_width).floor() as isize;
-    let row = ((position.y - f64::from(window_chrome::CONTENT_TOP)) / cell_height).floor() as isize;
+    let row = ((position.y - cell_width) / cell_height).floor() as isize;
     CellPosition {
         col: col.clamp(0, terminal.cols().saturating_sub(1) as isize) as usize,
         row: row.clamp(0, terminal.rows().saturating_sub(1) as isize) as usize,
@@ -771,6 +776,7 @@ fn font_zoom_shortcut(
 
 fn current_scrollbar(
     size: PhysicalSize<u32>,
+    cell_width: u32,
     terminal: &Terminal,
     settings: &Settings,
 ) -> Option<ScrollbarRect> {
@@ -779,6 +785,7 @@ fn current_scrollbar(
     }
     scrollbar_rect(
         size,
+        cell_width,
         terminal.rows(),
         terminal.scrollback_len(),
         terminal.scroll_offset(),
@@ -1093,11 +1100,7 @@ mod tests {
         assert_eq!(top_left, CellPosition { col: 0, row: 0 });
         assert_eq!(bottom_right, CellPosition { col: 4, row: 2 });
         assert_eq!(
-            terminal_selection_cell(
-                PhysicalPosition::new(10.0, f64::from(window_chrome::CONTENT_TOP)),
-                cell_size,
-                &terminal
-            ),
+            terminal_selection_cell(PhysicalPosition::new(10.0, 10.0), cell_size, &terminal),
             Some(CellPosition { col: 0, row: 0 })
         );
     }
@@ -1361,7 +1364,7 @@ mod tests {
             ..Default::default()
         };
         let terminal = Terminal::new(10, 4);
-        let position = PhysicalPosition::new(12.0, f64::from(window_chrome::CONTENT_TOP));
+        let position = PhysicalPosition::new(12.0, 12.0);
 
         assert_eq!(
             mouse_report(
@@ -1402,7 +1405,7 @@ mod tests {
                     released: false,
                     motion: false,
                 },
-                PhysicalPosition::new(12.0, 35.0),
+                PhysicalPosition::new(12.0, 11.0),
                 (12, 24),
                 ModifiersState::empty()
             ),
@@ -1417,7 +1420,7 @@ mod tests {
                     released: false,
                     motion: false,
                 },
-                PhysicalPosition::new(11.0, f64::from(window_chrome::CONTENT_TOP)),
+                PhysicalPosition::new(11.0, 12.0),
                 (12, 24),
                 ModifiersState::empty()
             ),
