@@ -1,6 +1,6 @@
 # Ferrite
 
-Ferrite is a small, simple terminal for Linux. It opens your usual shell in a
+Ferrite is a small, rust based terminal for Linux. It opens your usual shell in a
 clean window, ready for you to type commands.
 
 ![Ferrite terminal running a simple echo command](assets/screenshot.jpg)
@@ -115,3 +115,5 @@ Wayland/KDE), build the release binary and run:
 cargo build --release
 ./scripts/install-user-desktop.sh
 ```
+
+***<center>Made with ❤️</center>***
