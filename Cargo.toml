@@ -3,7 +3,6 @@ name = "ferrite"
 version = "1.0.1"
 edition = "2021"
 description = "A small Rust-based graphical terminal emulator"
-license = "MIT"
 
 [dependencies]
 arboard = { version = "3.7.0", default-features = false, features = ["wayland-data-control"] }

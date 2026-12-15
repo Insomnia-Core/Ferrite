@@ -1,35 +1,62 @@
+<div align="center">
+  <img src="assets/app-icon.png" alt="Ferrite app icon" width="96">
+
 # Ferrite
 
-Ferrite is a small, rust based terminal for Linux. It opens your usual shell in a
-clean window, ready for you to type commands.
+**A lightweight, Rust-based terminal emulator for Linux**
 
-![Ferrite terminal running a simple echo command](assets/screenshot.jpg)
+[![Release](https://img.shields.io/github/v/release/ThenulSahansa/Ferrite?style=flat-square)](https://github.com/ThenulSahansa/Ferrite/releases)
+[![Platform](https://img.shields.io/badge/platform-Linux-blue.svg?style=flat-square)](#platform-support)
+</div>
 
-## Releases
+Ferrite opens a clean, focused window around your usual shell. It is lightweight,
+borderless, and designed to feel at home on Linux desktops.
 
-**Linux:** Download the latest Linux build from the
-[Ferrite releases page](https://github.com/ThenulSahansa/Ferrite/releases)
-— look for the `Ferrite-<version>-x86_64.AppImage` file. Make it executable
-and run it:
+<p align="center">
+  <img src="assets/screenshot.jpg" alt="Ferrite terminal running a simple echo command" width="800">
+</p>
+
+## Contents
+
+- [Platform support](#platform-support)
+- [Installation](#installation)
+- [Features](#features)
+- [Shortcuts](#shortcuts)
+- [Configuration](#configuration)
+- [Development](#development)
+- [Contributing](#contributing)
+
+## Platform support
+
+| Platform | Status |
+| --- | --- |
+| Linux (x86_64) | Supported |
+| Windows | In development |
+| macOS | In development |
+
+## Installation
+
+### Linux
+
+Download `Ferrite-<version>-x86_64.AppImage` from the
+[latest Ferrite release](https://github.com/ThenulSahansa/Ferrite/releases/latest),
+then make it executable and run it:
 
 ```sh
 chmod +x Ferrite-*-x86_64.AppImage
 ./Ferrite-*-x86_64.AppImage
 ```
 
-This needs an x86_64 Linux desktop.
-
-Windows and macOS builds are still under development and are not available
-yet.
+Ferrite requires an x86_64 Linux desktop.
 
 ## Features
 
 - **Ready to use right away** — opens your usual shell automatically, so you
   can start typing commands as soon as the window appears.
 - **Clean, borderless window** — soft rounded corners, with the buttons to
-  minimise, maximise, and close tucked away in the top-right corner until you
+  minimize, maximize, and close tucked away in the top-right corner until you
   hover over them. Drag any edge of the window to resize it.
-- **Colours that look right** — coloured text and formatting from your
+- **Colors that look right** — colored text and formatting from your
   commands are shown properly.
 - **Works with full-screen apps** — programs that take over the whole screen
   (like text editors and pagers) work as expected, and you come back to your
@@ -40,7 +67,7 @@ yet.
   or the scrollbar on the right.
 - **Easy text selection** — drag to select text, double-click to select a
   whole word, and right-click to copy what you selected (or to paste).
-- **Make it yours** — press `Ctrl+Shift+P` to change the colours (9 built-in
+- **Make it yours** — press `Ctrl+Shift+P` to change the colors (9 built-in
   themes), the font and text size, how scrolling behaves, and the window
   size. Your choices are remembered for next time.
 - **Bigger or smaller text, instantly** — zoom the text in and out without
@@ -48,11 +75,8 @@ yet.
 - **Mouse-friendly programs work too** — programs that read mouse clicks and
   movement inside the terminal are supported.
 
-Ferrite is lightweight and still improving, so some complex text and symbols
-may not display perfectly yet.
-
-The optional bundled FiraCode Nerd Font is distributed under the SIL Open Font
-License 1.1; see `assets/FiraCode-OFL.txt`.
+Ferrite is still improving, so some complex text and symbols may not display
+perfectly yet.
 
 ## Shortcuts
 
@@ -65,7 +89,7 @@ License 1.1; see `assets/FiraCode-OFL.txt`.
 | `Ctrl+=` or `Ctrl++` | Make the text bigger |
 | `Ctrl+-` or `Ctrl+_` | Make the text smaller |
 | `Ctrl+0` | Put the text back to its normal size |
-| `Ctrl+C` | Copy the selected text — or, if nothing is selected, stop the current command as usual |
+| `Ctrl+C` | Copy selected text, or stop the current command if no text is selected |
 | `Ctrl+V` | Paste |
 | `Shift+PageUp` / `Shift+PageDown` | Scroll up or down a page through earlier output |
 | `Shift+Home` / `Shift+End` | Jump to the oldest output, or back to the newest |
@@ -90,30 +114,70 @@ usual.
 | Drag | Select text |
 | Double-click text | Select a word |
 | Right-click | Copy the selected text, or paste if nothing is selected |
-| Hold `Shift` while dragging | Select text even when a program is using the mouse |
+| Hold `Shift` while dragging | Select text when a program is using the mouse |
 | Mouse wheel | Scroll through earlier output |
-| Double-click the empty strip at the top | Maximise the window, or restore it |
-| Hover over the top-right corner | Show the minimise, maximise, and close buttons |
+| Double-click the empty strip at the top | Maximize the window, or restore it |
+| Hover over the top-right corner | Show the minimize, maximize, and close buttons |
 | Drag a window edge | Resize the window |
 
-Settings are saved to `$XDG_CONFIG_HOME/ferrite/config`, or
-`~/.config/ferrite/config` if that variable is not set.
+## Configuration
+
+Ferrite stores settings at `$XDG_CONFIG_HOME/ferrite/config`, or
+`~/.config/ferrite/config` when `XDG_CONFIG_HOME` is unset.
+
+The default shell can be changed through **Settings** in the command palette.
+If no shell is configured, Ferrite uses `$SHELL`, then `/bin/sh`.
+
+The optional bundled FiraCode Nerd Font is distributed under the SIL Open Font
+License 1.1. See [FiraCode-OFL.txt](assets/FiraCode-OFL.txt).
 
 ## Development
+
+### Prerequisites
+
+- Rust and Cargo
+- Linux development tools and libraries required by the dependencies in
+  [Cargo.toml](Cargo.toml)
+
+### Build and run
 
 ```sh
 cargo run
 ```
 
-The default shell can be set in settings / the Command Palette, falling back
-to `$SHELL` or `/bin/sh`.
+Create an optimized build:
 
-To install a per-user desktop entry and icon (needed for app-icon matching on
-Wayland/KDE), build the release binary and run:
+```sh
+cargo build --release
+```
+
+Run the standard Rust checks:
+
+```sh
+cargo fmt --check
+cargo clippy --all-targets --all-features -- -D warnings
+cargo test
+```
+
+### Desktop integration
+
+To install a per-user desktop entry and icon, build the release binary and run:
 
 ```sh
 cargo build --release
 ./scripts/install-user-desktop.sh
 ```
 
-***<center>Made with <3</center>***
+This is useful for Wayland and KDE app-icon matching.
+
+## Contributing
+
+Contributions are welcome. Before submitting a pull request:
+
+1. Create a focused, self-contained change.
+2. Run `cargo fmt --check`, `cargo clippy --all-targets --all-features -- -D warnings`,
+   and `cargo test`.
+3. Describe the behavior changed and include screenshots for visual changes.
+
+For bug reports and feature requests, open a
+[GitHub issue](https://github.com/ThenulSahansa/Ferrite/issues).
