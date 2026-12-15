@@ -5,6 +5,23 @@ clean window, ready for you to type commands.
 
 ![Ferrite terminal running a simple echo command](assets/screenshot.jpg)
 
+## Releases
+
+**Linux:** Download the latest Linux build from the
+[Ferrite releases page](https://github.com/ThenulSahansa/Ferrite/releases)
+— look for the `Ferrite-<version>-x86_64.AppImage` file. Make it executable
+and run it:
+
+```sh
+chmod +x Ferrite-*-x86_64.AppImage
+./Ferrite-*-x86_64.AppImage
+```
+
+This needs an x86_64 Linux desktop.
+
+Windows and macOS builds are still under development and are not available
+yet.
+
 ## Features
 
 - **Ready to use right away** — opens your usual shell automatically, so you
