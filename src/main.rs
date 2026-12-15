@@ -329,6 +329,9 @@ fn main() -> Result<(), Box<dyn Error>> {
                                         if let Some(clipboard) = clipboard.as_mut() {
                                             if let Err(error) = clipboard.set_text(text) {
                                                 eprintln!("Could not copy selection: {error}");
+                                            } else {
+                                                selection.clear();
+                                                last_terminal_click = None;
                                             }
                                         }
                                     } else if let Some(clipboard) = clipboard.as_mut() {
