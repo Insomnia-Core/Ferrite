@@ -54,7 +54,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut palette = CommandPalette::with_shells(shells);
     let proxy = event_loop.create_proxy();
     let initial_size = window.inner_size();
-    let (cols, rows) = content_grid(initial_size, renderer.cell_size(), settings.content_padding);
+    let (cols, rows) = content_grid(initial_size, renderer.cell_size());
     let mut terminal = Terminal::new(cols, rows);
     terminal.set_scrollback_limit(settings.scrollback_limit);
     terminal.set_scroll_on_output(settings.scroll_on_output);
@@ -97,8 +97,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                 WindowEvent::CloseRequested => target.exit(),
                 WindowEvent::Resized(size) => {
                     if size.width > 0 && size.height > 0 {
-                        let (cols, rows) =
-                            content_grid(size, renderer.cell_size(), settings.content_padding);
+                        let (cols, rows) = content_grid(size, renderer.cell_size());
                         terminal.resize(cols, rows);
                         if let Err(error) = session.resize(cols as u16, rows as u16, size) {
                             eprintln!("Could not resize PTY: {error}");
@@ -165,7 +164,6 @@ fn main() -> Result<(), Box<dyn Error>> {
                             },
                             position,
                             renderer.cell_size(),
-                            settings.content_padding,
                             modifiers,
                         ) {
                             let _ = session.write(&bytes);
@@ -290,7 +288,6 @@ fn main() -> Result<(), Box<dyn Error>> {
                                     },
                                     position,
                                     renderer.cell_size(),
-                                    settings.content_padding,
                                     modifiers,
                                 ) {
                                     let _ = session.write(&bytes);
@@ -340,7 +337,6 @@ fn main() -> Result<(), Box<dyn Error>> {
                                     },
                                     position,
                                     renderer.cell_size(),
-                                    settings.content_padding,
                                     modifiers,
                                 ) {
                                     let _ = session.write(&bytes);
@@ -517,11 +513,10 @@ fn apply_palette_outcome(
     if outcome.settings_changed {
         terminal.set_scrollback_limit(settings.scrollback_limit);
         terminal.set_scroll_on_output(settings.scroll_on_output);
-        let font_changed = renderer.apply_font_settings(settings, fonts);
-        let size = window.inner_size();
-        if size.width > 0 && size.height > 0 {
-            let (cols, rows) = content_grid(size, renderer.cell_size(), settings.content_padding);
-            if font_changed || cols != terminal.cols() || rows != terminal.rows() {
+        if renderer.apply_font_settings(settings, fonts) {
+            let size = window.inner_size();
+            if size.width > 0 && size.height > 0 {
+                let (cols, rows) = content_grid(size, renderer.cell_size());
                 terminal.resize(cols, rows);
                 if let Err(error) = session.resize(cols as u16, rows as u16, size) {
                     eprintln!("Could not resize PTY: {error}");
@@ -552,11 +547,7 @@ fn apply_palette_outcome(
                         PhysicalSize::new(settings.window_width, settings.window_height);
                     if let Some(applied) = window.request_inner_size(target_size) {
                         if applied.width > 0 && applied.height > 0 {
-                            let (cols, rows) = content_grid(
-                                applied,
-                                renderer.cell_size(),
-                                settings.content_padding,
-                            );
+                            let (cols, rows) = content_grid(applied, renderer.cell_size());
                             terminal.resize(cols, rows);
                             if let Err(error) = session.resize(cols as u16, rows as u16, applied) {
                                 eprintln!("Could not resize PTY: {error}");
@@ -628,7 +619,6 @@ fn current_scrollbar(
         terminal.rows(),
         terminal.scrollback_len(),
         terminal.scroll_offset(),
-        settings.content_padding,
     )
 }
 
@@ -884,13 +874,12 @@ fn mouse_report(
     report: MouseReport,
     position: PhysicalPosition<f64>,
     cell_size: (u32, u32),
-    content_padding: u32,
     modifiers: ModifiersState,
 ) -> Option<Vec<u8>> {
     if !modes.enabled() {
         return None;
     }
-    let (x, y) = terminal_cell(position, cell_size, content_padding)?;
+    let (x, y) = terminal_cell(position, cell_size)?;
     if x >= terminal.cols() || y >= terminal.rows() {
         return None;
     }
@@ -1183,7 +1172,7 @@ mod tests {
             ..Default::default()
         };
         let terminal = Terminal::new(10, 4);
-        let position = PhysicalPosition::new(6.0, f64::from(window_chrome::CONTENT_TOP));
+        let position = PhysicalPosition::new(12.0, f64::from(window_chrome::CONTENT_TOP));
 
         assert_eq!(
             mouse_report(
@@ -1196,7 +1185,6 @@ mod tests {
                 },
                 position,
                 (12, 24),
-                window_chrome::CONTENT_PADDING,
                 ModifiersState::empty()
             ),
             Some(b"\x1b[<0;1;1M".to_vec())
@@ -1212,7 +1200,6 @@ mod tests {
                 },
                 position,
                 (12, 24),
-                window_chrome::CONTENT_PADDING,
                 ModifiersState::empty()
             ),
             Some(b"\x1b[<3;1;1m".to_vec())
@@ -1226,9 +1213,23 @@ mod tests {
                     released: false,
                     motion: false,
                 },
-                PhysicalPosition::new(6.0, 35.0),
+                PhysicalPosition::new(12.0, 35.0),
                 (12, 24),
-                window_chrome::CONTENT_PADDING,
+                ModifiersState::empty()
+            ),
+            None
+        );
+        assert_eq!(
+            mouse_report(
+                &terminal,
+                modes,
+                MouseReport {
+                    button_code: 0,
+                    released: false,
+                    motion: false,
+                },
+                PhysicalPosition::new(11.0, f64::from(window_chrome::CONTENT_TOP)),
+                (12, 24),
                 ModifiersState::empty()
             ),
             None

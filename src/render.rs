@@ -11,7 +11,7 @@ use crate::settings::{FontOption, Settings, BUNDLED_FONT_NAME, DEFAULT_FONT_SIZE
 use crate::surface::WindowSurface;
 use crate::terminal::Terminal;
 use crate::window_chrome::{
-    content_top, scrollbar_rect, ChromeButton, WindowChrome, ROUNDED_CORNERS,
+    scrollbar_rect, ChromeButton, WindowChrome, CONTENT_TOP, ROUNDED_CORNERS,
 };
 
 const UI_ICON_SIZE: f32 = 20.0;
@@ -154,8 +154,6 @@ impl Renderer {
         ctx: &FrameContext<'_>,
     ) {
         let theme = ctx.settings.theme();
-        let padding = ctx.settings.content_padding;
-        let top_offset = content_top(padding);
         let cell_width = self.cell_width;
         let cell_height = self.cell_height;
         let baseline = self.baseline;
@@ -179,8 +177,8 @@ impl Renderer {
                     height: pixel_height,
                 };
                 canvas.fill_rect(
-                    padding as usize + col * cell_width,
-                    top_offset as usize + row * cell_height,
+                    cell_width + col * cell_width,
+                    CONTENT_TOP as usize + row * cell_height,
                     cell_width,
                     cell_height,
                     background,
@@ -200,8 +198,8 @@ impl Renderer {
                 } else {
                     cell.fg.resolve(theme, cell.bold)
                 };
-                let left = padding as usize + col * cell_width;
-                let top = top_offset as usize + row * cell_height;
+                let left = cell_width + col * cell_width;
+                let top = CONTENT_TOP as usize + row * cell_height;
 
                 if is_nerd_font_icon(cell.ch) {
                     let can_span_two = col + 1 < cols
@@ -256,7 +254,6 @@ impl Renderer {
                 ctx.terminal.rows(),
                 ctx.terminal.scrollback_len(),
                 ctx.terminal.scroll_offset(),
-                padding,
             ) {
                 let mut canvas = Canvas {
                     pixels,
@@ -1351,7 +1348,6 @@ fn blend(foreground: u32, background: u32, coverage: u8) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::window_chrome::{CONTENT_PADDING, CONTENT_TOP};
 
     #[test]
     fn bundled_nerd_font_contains_powerline_and_nerd_font_icons() {
@@ -1531,7 +1527,7 @@ mod tests {
         };
         renderer.render_frame(&mut pixels, w as usize, h as usize, true, &ctx);
 
-        let col1_left = CONTENT_PADDING as usize + cell_w as usize;
+        let col1_left = cell_w as usize * 2;
         let col1_right = col1_left + cell_w as usize;
         let row0_top = CONTENT_TOP as usize;
         let row0_bottom = row0_top + cell_h as usize;
@@ -1683,8 +1679,9 @@ mod tests {
     }
 
     #[test]
-    fn render_frame_applies_custom_content_padding() {
+    fn render_frame_insets_text_by_one_cell_horizontally() {
         let mut renderer = Renderer::new();
+        let (cell_w, _) = renderer.cell_size();
         let fonts = crate::settings::discover_fonts();
         let chrome = WindowChrome::new(Instant::now());
         let palette = CommandPalette::new();
@@ -1694,10 +1691,7 @@ mod tests {
         let mut terminal = Terminal::new(8, 2);
         terminal.feed(b"\x1b[41m ");
 
-        let settings = Settings {
-            content_padding: 20,
-            ..Default::default()
-        };
+        let settings = Settings::default();
         let theme = settings.theme();
         let mut pixels = vec![0_u32; (w * h) as usize];
         let ctx = FrameContext {
@@ -1714,9 +1708,10 @@ mod tests {
         };
         renderer.render_frame(&mut pixels, w as usize, h as usize, true, &ctx);
 
-        let top = content_top(20) as usize;
-        assert_eq!(pixels[top * w as usize + 19], opaque(theme.bg));
-        assert_eq!(pixels[(top - 1) * w as usize + 20], opaque(theme.bg));
-        assert_eq!(pixels[top * w as usize + 20], opaque(theme.ansi[1]));
+        let top = CONTENT_TOP as usize;
+        let left = cell_w as usize;
+        assert_eq!(pixels[top * w as usize + (left - 1)], opaque(theme.bg));
+        assert_eq!(pixels[(top - 1) * w as usize + left], opaque(theme.bg));
+        assert_eq!(pixels[top * w as usize + left], opaque(theme.ansi[1]));
     }
 }
