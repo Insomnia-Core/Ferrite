@@ -352,10 +352,9 @@ impl PaletteLayout {
         let win_h = window_size.height.max(1);
         let modal_width = win_w.saturating_sub(24).clamp(240, 580).min(win_w);
         let modal_x = (win_w.saturating_sub(modal_width)) / 2;
-        let modal_y = 48.min(win_h.saturating_sub(120));
 
         let inner_w = modal_width.saturating_sub(padding * 2);
-        let available_h = win_h.saturating_sub(modal_y + 12);
+        let available_h = win_h.saturating_sub(padding * 2);
         let fixed_overhead =
             padding * 2 + search_height + tabs_gap + tabs_height + list_gap + footer_height + 6;
         let max_rows_fit =
@@ -364,7 +363,8 @@ impl PaletteLayout {
             .clamp(1, PALETTE_MAX_VISIBLE_ROWS)
             .min(max_rows_fit);
         let list_height = (visible_rows as u32) * row_height;
-        let modal_height = (fixed_overhead + list_height).min(available_h.max(fixed_overhead));
+        let modal_height = (fixed_overhead + list_height).min(win_h);
+        let modal_y = (win_h - modal_height) / 2;
 
         let search = UiRect {
             x: modal_x + padding,
@@ -1642,6 +1642,16 @@ mod tests {
                 path: Some(PathBuf::from("/usr/share/fonts/IBMPlexMono-Regular.ttf")),
             },
         ]
+    }
+
+    #[test]
+    fn palette_stays_centered_as_its_height_changes() {
+        let size = PhysicalSize::new(1200, 800);
+        for (row_count, show_tabs) in [(1, true), (20, true), (20, false)] {
+            let modal = PaletteLayout::compute(size, row_count, show_tabs).modal;
+            assert_eq!(modal.x * 2 + modal.width, size.width);
+            assert_eq!(modal.y * 2 + modal.height, size.height);
+        }
     }
 
     #[test]

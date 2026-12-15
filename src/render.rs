@@ -19,6 +19,7 @@ const UI_ICON_SIZE: f32 = 20.0;
 const CONTROLS_FADE_HEIGHT: u32 = 20;
 const CONTROLS_FADE_WIDTH: usize = 24;
 const CONTROLS_CORNER_RADIUS: f32 = 12.0;
+const PALETTE_BLUR_RADIUS: usize = 8;
 const UI_TEXT_SIZE: f32 = 14.0;
 const UI_SMALL_SIZE: f32 = 12.0;
 
@@ -49,6 +50,7 @@ pub struct Renderer {
     line_height_percent: u32,
     terminal_glyphs: HashMap<(char, u8), Glyph>,
     ui_glyphs: HashMap<(char, u16), Glyph>,
+    blur_buffer: Vec<u32>,
     cell_width: usize,
     cell_height: usize,
     baseline: f32,
@@ -73,6 +75,7 @@ impl Renderer {
             line_height_percent: 100,
             terminal_glyphs: HashMap::new(),
             ui_glyphs: HashMap::new(),
+            blur_buffer: Vec::new(),
             cell_width,
             cell_height,
             baseline,
@@ -374,6 +377,23 @@ impl Renderer {
         }
 
         if ctx.palette.is_open() {
+            self.blur_buffer.resize(pixel_width * pixel_height, 0);
+            blur_lines(
+                pixels,
+                &mut self.blur_buffer,
+                pixel_height,
+                pixel_width,
+                1,
+                pixel_width,
+            );
+            blur_lines(
+                &self.blur_buffer,
+                pixels,
+                pixel_width,
+                pixel_height,
+                pixel_width,
+                1,
+            );
             self.draw_palette(
                 pixels,
                 pixel_width,
@@ -433,7 +453,7 @@ impl Renderer {
                 layout.modal.width as usize,
                 layout.modal.height as usize,
                 theme.palette_bg,
-                252,
+                255,
                 12,
             );
             canvas.stroke_rounded_rect_xywh(
@@ -1341,10 +1361,45 @@ fn contrasting_fg(bg: u32) -> u32 {
     let g = f32::from(((bg >> 8) & 0xff) as u8);
     let b = f32::from((bg & 0xff) as u8);
     let luma = 0.299 * r + 0.587 * g + 0.114 * b;
-    if luma > 150.0 {
-        0x16161e
-    } else {
-        0xf8f8f2
+    match (luma > 150.0, r == g && g == b) {
+        (true, true) => 0x161616,
+        (false, true) => 0xf8f8f8,
+        (true, false) => 0x16161e,
+        (false, false) => 0xf8f8f2,
+    }
+}
+
+// A sliding box filter. The strides let the same pass blur rows or columns.
+fn blur_lines(
+    source: &[u32],
+    target: &mut [u32],
+    line_count: usize,
+    line_len: usize,
+    pixel_stride: usize,
+    line_stride: usize,
+) {
+    let radius = PALETTE_BLUR_RADIUS;
+    let samples = (radius * 2 + 1) as u32;
+    for line in 0..line_count {
+        let start = line * line_stride;
+        let sample = |offset: usize| source[start + offset.min(line_len - 1) * pixel_stride];
+        let mut sums = [0u32; 3];
+        for tap in 0..=radius * 2 {
+            let pixel = sample(tap.saturating_sub(radius));
+            for (sum, shift) in sums.iter_mut().zip([0, 8, 16]) {
+                *sum += (pixel >> shift) & 0xff;
+            }
+        }
+        for offset in 0..line_len {
+            let leaving = sample(offset.saturating_sub(radius));
+            let entering = sample(offset + radius + 1);
+            let mut color = 0;
+            for (sum, shift) in sums.iter_mut().zip([0, 8, 16]) {
+                color |= ((*sum + samples / 2) / samples) << shift;
+                *sum = *sum + ((entering >> shift) & 0xff) - ((leaving >> shift) & 0xff);
+            }
+            target[start + offset * pixel_stride] = opaque(color);
+        }
     }
 }
 
@@ -1434,6 +1489,22 @@ mod tests {
         assert_eq!(blend(0xffffff, 0x000000, 0), 0xff000000);
         assert_eq!(blend(0xffffff, 0x000000, 255), 0xffffffff);
         assert_eq!(blend(0xffffff, 0x000000, 127), 0xff7f7f7f);
+    }
+
+    #[test]
+    fn palette_backdrop_blurs_in_both_directions() {
+        let size = PALETTE_BLUR_RADIUS * 2 + 3;
+        let center = size / 2;
+        let mut pixels = vec![opaque(0); size * size];
+        let mut scratch = pixels.clone();
+        pixels[center * size + center] = opaque(0xffffff);
+
+        blur_lines(&pixels, &mut scratch, size, size, 1, size);
+        blur_lines(&scratch, &mut pixels, size, size, size, 1);
+
+        assert!(pixels[center * size + center] < opaque(0xffffff));
+        assert!(pixels[(center + 1) * size + center + 1] > opaque(0));
+        assert_eq!(pixels[0], opaque(0));
     }
 
     #[test]
