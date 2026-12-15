@@ -11,14 +11,12 @@ use crate::settings::{FontOption, Settings, BUNDLED_FONT_NAME, DEFAULT_FONT_SIZE
 use crate::surface::WindowSurface;
 use crate::terminal::Terminal;
 use crate::window_chrome::{
-    scrollbar_rect, ChromeButton, WindowChrome, CONTENT_PADDING, CONTENT_TOP, CORNER_RADIUS,
-    ROUNDED_CORNERS,
+    scrollbar_rect, ChromeButton, WindowChrome, CONTENT_PADDING, CONTENT_TOP, ROUNDED_CORNERS,
 };
 
 const UI_ICON_SIZE: f32 = 20.0;
 const UI_TEXT_SIZE: f32 = 14.0;
 const UI_SMALL_SIZE: f32 = 12.0;
-const BUTTON_CORNER_RADIUS: u32 = 8;
 
 pub struct FrameContext<'a> {
     pub terminal: &'a Terminal,
@@ -300,25 +298,12 @@ impl Renderer {
                 .horizontal_line_metrics(UI_ICON_SIZE)
                 .expect("the bundled Nerd Font should include horizontal line metrics");
             for rect in WindowChrome::button_rects(ctx.size) {
-                let close_hovered =
-                    rect.button == ChromeButton::Close && hovered == Some(ChromeButton::Close);
-                let background = if close_hovered {
-                    0xc42b1c
-                } else {
-                    theme.chrome_button
+                let is_hovered = hovered == Some(rect.button);
+                let icon_color = match (rect.button, is_hovered) {
+                    (ChromeButton::Close, true) => theme.ansi[9],
+                    (_, true) => theme.palette_accent,
+                    (_, false) => theme.palette_muted,
                 };
-                let alpha = (opacity * 224.0).round() as u8;
-                let mut canvas = Canvas {
-                    pixels,
-                    width: pixel_width,
-                    height: pixel_height,
-                };
-                canvas.fill_rounded_rect(
-                    rect,
-                    background,
-                    alpha,
-                    BUTTON_CORNER_RADIUS.min(CORNER_RADIUS),
-                );
 
                 let glyph = self.ui_glyph(rect.button.glyph(ctx.maximized), UI_ICON_SIZE);
                 let icon_baseline = (rect.height as f32 - ui_line_metrics.new_line_size) / 2.0
@@ -336,7 +321,7 @@ impl Renderer {
                         height: rect.height as usize,
                         baseline: icon_baseline,
                     },
-                    theme.chrome_button_fg,
+                    icon_color,
                     opacity,
                     glyph,
                 );
@@ -980,24 +965,6 @@ impl Canvas<'_> {
         }
     }
 
-    fn fill_rounded_rect(
-        &mut self,
-        rect: crate::window_chrome::ButtonRect,
-        color: u32,
-        alpha: u8,
-        radius: u32,
-    ) {
-        self.fill_rounded_rect_xywh(
-            rect.x as usize,
-            rect.y as usize,
-            rect.width as usize,
-            rect.height as usize,
-            color,
-            alpha,
-            radius,
-        );
-    }
-
     #[allow(clippy::too_many_arguments)]
     fn fill_rounded_rect_xywh(
         &mut self,
@@ -1602,5 +1569,112 @@ mod tests {
                 assert_eq!(pixels2[y * w as usize + x], red_bg);
             }
         }
+    }
+
+    #[test]
+    fn chrome_buttons_render_without_box_and_change_color_on_hover() {
+        use std::time::Duration;
+        use winit::dpi::PhysicalPosition;
+
+        let mut renderer = Renderer::new();
+        let fonts = crate::settings::discover_fonts();
+        let settings = Settings::default();
+        let theme = settings.theme();
+        let terminal = Terminal::new(40, 12);
+        let palette = CommandPalette::new();
+
+        let w = 800_u32;
+        let h = 600_u32;
+        let size = PhysicalSize::new(w, h);
+        let rects = WindowChrome::button_rects(size);
+        let min_rect = rects[0];
+        let close_rect = rects[2];
+
+        let t0 = Instant::now();
+        let visible_at = t0 + Duration::from_millis(crate::window_chrome::FADE_MS + 10);
+
+        // Hover over Minimize button.
+        let mut chrome_min = WindowChrome::new(t0);
+        chrome_min.cursor_moved(
+            PhysicalPosition::new(
+                f64::from(min_rect.x + min_rect.width / 2),
+                f64::from(min_rect.y + min_rect.height / 2),
+            ),
+            size,
+            t0,
+        );
+        let mut pixels_min = vec![0_u32; (w * h) as usize];
+        let ctx_min = FrameContext {
+            terminal: &terminal,
+            size,
+            chrome: &chrome_min,
+            now: visible_at,
+            maximized: false,
+            corner_radius: 0,
+            settings: &settings,
+            fonts: &fonts,
+            palette: &palette,
+            scrollbar_active: false,
+        };
+        renderer.render_frame(&mut pixels_min, w as usize, h as usize, true, &ctx_min);
+
+        // No containing box: button rect corner pixel remains pure background.
+        assert_eq!(
+            pixels_min[close_rect.y as usize * w as usize + close_rect.x as usize],
+            opaque(theme.bg)
+        );
+        assert_eq!(
+            pixels_min[min_rect.y as usize * w as usize + min_rect.x as usize],
+            opaque(theme.bg)
+        );
+
+        // Hover over Close button -> Close icon shifts to theme.ansi[9] red instead of muted.
+        let mut chrome_close = WindowChrome::new(t0);
+        chrome_close.cursor_moved(
+            PhysicalPosition::new(
+                f64::from(close_rect.x + close_rect.width / 2),
+                f64::from(close_rect.y + close_rect.height / 2),
+            ),
+            size,
+            t0,
+        );
+        let mut pixels_close = vec![0_u32; (w * h) as usize];
+        let ctx_close = FrameContext {
+            terminal: &terminal,
+            size,
+            chrome: &chrome_close,
+            now: visible_at,
+            maximized: false,
+            corner_radius: 0,
+            settings: &settings,
+            fonts: &fonts,
+            palette: &palette,
+            scrollbar_active: false,
+        };
+        renderer.render_frame(&mut pixels_close, w as usize, h as usize, true, &ctx_close);
+
+        // Box corner stays background even when hovered.
+        assert_eq!(
+            pixels_close[close_rect.y as usize * w as usize + close_rect.x as usize],
+            opaque(theme.bg)
+        );
+
+        let mut close_pixels_min = Vec::new();
+        let mut close_pixels_hover = Vec::new();
+        for y in close_rect.y..(close_rect.y + close_rect.height) {
+            for x in close_rect.x..(close_rect.x + close_rect.width) {
+                let idx = y as usize * w as usize + x as usize;
+                close_pixels_min.push(pixels_min[idx]);
+                close_pixels_hover.push(pixels_close[idx]);
+            }
+        }
+        assert_ne!(
+            close_pixels_min, close_pixels_hover,
+            "hovering close button should change icon color"
+        );
+        assert!(
+            close_pixels_hover.contains(&opaque(theme.ansi[9])),
+            "hovered close icon should use theme red"
+        );
     }
 }
