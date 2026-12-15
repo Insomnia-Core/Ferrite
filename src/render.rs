@@ -28,13 +28,13 @@ pub struct Renderer {
 impl Renderer {
     pub fn new() -> Self {
         let font = Font::from_bytes(
-            &include_bytes!("../assets/FiraCode-Regular.ttf")[..],
+            &include_bytes!("../assets/FiraCodeNerdFontMono-Regular.ttf")[..],
             FontSettings::default(),
         )
-        .expect("the bundled Fira Code font should be valid");
+        .expect("the bundled FiraCode Nerd Font should be valid");
         let line_metrics = font
             .horizontal_line_metrics(FONT_SIZE)
-            .expect("the bundled font should include horizontal line metrics");
+            .expect("the bundled Nerd Font should include horizontal line metrics");
         let cell_width = font.metrics('M', FONT_SIZE).advance_width.ceil() as usize;
         let cell_height = line_metrics.new_line_size.ceil() as usize;
         let baseline =
@@ -105,8 +105,9 @@ impl Renderer {
     }
 
     fn glyph(&mut self, ch: char) -> &Glyph {
+        let rendered_char = if self.font.has_glyph(ch) { ch } else { '?' };
         self.glyphs.entry(ch).or_insert_with(|| {
-            let (metrics, bitmap) = self.font.rasterize(ch, FONT_SIZE);
+            let (metrics, bitmap) = self.font.rasterize(rendered_char, FONT_SIZE);
             Glyph { metrics, bitmap }
         })
     }
@@ -203,12 +204,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn bundled_fira_code_uses_a_larger_cell_than_the_bitmap_font() {
+    fn bundled_nerd_font_contains_powerline_and_nerd_font_icons() {
         let renderer = Renderer::new();
         let (width, height) = renderer.cell_size();
 
         assert!(width > 8);
         assert!(height > 8);
+        assert!(renderer.font.has_glyph('\u{e0b0}'));
+        assert!(renderer.font.has_glyph('\u{f120}'));
     }
 
     #[test]
