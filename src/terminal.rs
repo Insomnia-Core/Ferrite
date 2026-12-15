@@ -560,6 +560,26 @@ impl Screen {
             _ => {}
         }
     }
+
+    fn edit_chars(&mut self, count: usize, insert: bool) {
+        let count = count.max(1).min(self.cols - self.cursor_x);
+        let start = self.cursor_y * self.cols + self.cursor_x;
+        let end = (self.cursor_y + 1) * self.cols;
+        if insert {
+            self.cells.copy_within(start..end - count, start + count);
+        } else {
+            self.cells.copy_within(start + count..end, start);
+        }
+        let blank = self.blank_cell();
+        let blank_start = if insert { start } else { end - count };
+        self.cells[blank_start..blank_start + count].fill(blank);
+        self.wrap_pending = false;
+    }
+
+    fn erase_chars(&mut self, count: usize) {
+        let end = (self.cursor_x + count.max(1)).min(self.cols);
+        self.clear_line_range(self.cursor_y, self.cursor_x, end);
+    }
 }
 
 impl Perform for Screen {
@@ -651,6 +671,9 @@ impl Perform for Screen {
             ),
             'J' => self.erase_display(Self::param_or(&params, 0, 0)),
             'K' => self.erase_line(Self::param_or(&params, 0, 0)),
+            '@' => self.edit_chars(Self::param_or(&params, 0, 1), true),
+            'P' => self.edit_chars(Self::param_or(&params, 0, 1), false),
+            'X' => self.erase_chars(Self::param_or(&params, 0, 1)),
             'm' => self.set_sgr(&params),
             's' => self.saved_cursor = (self.cursor_x, self.cursor_y),
             'u' => self.move_cursor(self.saved_cursor.0, self.saved_cursor.1),
@@ -761,6 +784,26 @@ mod tests {
         assert_eq!(terminal.cell(1, 0).ch, 'b');
         assert_eq!(terminal.cell(2, 0).ch, ' ');
         assert_eq!(terminal.cursor(), (2, 0));
+    }
+
+    #[test]
+    fn insert_delete_and_erase_characters_edit_only_the_current_line() {
+        let mut terminal = Terminal::new(8, 2);
+        terminal.feed(b"abcdefgh\x1b[1;3H\x1b[2@");
+        assert_eq!(
+            (0..8).map(|x| terminal.cell(x, 0).ch).collect::<String>(),
+            "ab  cdef"
+        );
+        terminal.feed(b"\x1b[2P");
+        assert_eq!(
+            (0..8).map(|x| terminal.cell(x, 0).ch).collect::<String>(),
+            "abcdef  "
+        );
+        terminal.feed(b"\x1b[2X");
+        assert_eq!(
+            (0..8).map(|x| terminal.cell(x, 0).ch).collect::<String>(),
+            "ab  ef  "
+        );
     }
 
     #[test]
