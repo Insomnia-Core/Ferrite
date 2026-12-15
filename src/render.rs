@@ -7,6 +7,7 @@ use fontdue::{Font, FontSettings, Metrics};
 use winit::dpi::PhysicalSize;
 
 use crate::palette::{CommandPalette, PaletteCategory, PaletteLayout};
+use crate::selection::SelectionRange;
 use crate::settings::{FontOption, Settings, BUNDLED_FONT_NAME, DEFAULT_FONT_SIZE};
 use crate::surface::WindowSurface;
 use crate::terminal::Terminal;
@@ -28,6 +29,7 @@ pub struct FrameContext<'a> {
     pub settings: &'a Settings,
     pub fonts: &'a [FontOption],
     pub palette: &'a CommandPalette,
+    pub selection: Option<SelectionRange>,
     pub scrollbar_active: bool,
 }
 
@@ -166,7 +168,12 @@ impl Renderer {
         for row in 0..rows {
             for col in 0..cols {
                 let cell = ctx.terminal.visible_cell(col, row);
-                let background = if cursor == Some((col, row)) {
+                let selected = ctx
+                    .selection
+                    .is_some_and(|selection| selection.contains(col, row));
+                let background = if selected {
+                    theme.palette_selected
+                } else if cursor == Some((col, row)) {
                     theme.cursor
                 } else {
                     cell.bg.resolve(theme, false)
@@ -193,7 +200,12 @@ impl Renderer {
                 if cell.ch == ' ' {
                     continue;
                 }
-                let foreground = if cursor == Some((col, row)) {
+                let selected = ctx
+                    .selection
+                    .is_some_and(|selection| selection.contains(col, row));
+                let foreground = if selected {
+                    contrasting_fg(theme.palette_selected)
+                } else if cursor == Some((col, row)) {
                     cell.bg.resolve(theme, false)
                 } else {
                     cell.fg.resolve(theme, cell.bold)
@@ -205,6 +217,10 @@ impl Renderer {
                     let can_span_two = col + 1 < cols
                         && cursor != Some((col, row))
                         && cursor != Some((col + 1, row))
+                        && selected
+                            == ctx
+                                .selection
+                                .is_some_and(|selection| selection.contains(col + 1, row))
                         && {
                             let next = ctx.terminal.visible_cell(col + 1, row);
                             next.ch == ' ' && next.bg == cell.bg
@@ -1466,6 +1482,7 @@ mod tests {
                 settings: &settings,
                 fonts: &fonts,
                 palette: &palette,
+                selection: None,
                 scrollbar_active: true,
             };
             renderer.render_frame(&mut pixels, w as usize, h as usize, true, &ctx);
@@ -1523,6 +1540,7 @@ mod tests {
             settings: &settings,
             fonts: &fonts,
             palette: &palette,
+            selection: None,
             scrollbar_active: false,
         };
         renderer.render_frame(&mut pixels, w as usize, h as usize, true, &ctx);
@@ -1559,6 +1577,7 @@ mod tests {
             settings: &settings,
             fonts: &fonts,
             palette: &palette,
+            selection: None,
             scrollbar_active: false,
         };
         renderer.render_frame(&mut pixels2, w as usize, h as usize, true, &ctx2);
@@ -1614,6 +1633,7 @@ mod tests {
             settings: &settings,
             fonts: &fonts,
             palette: &palette,
+            selection: None,
             scrollbar_active: false,
         };
         renderer.render_frame(&mut pixels_min, w as usize, h as usize, true, &ctx_min);
@@ -1649,6 +1669,7 @@ mod tests {
             settings: &settings,
             fonts: &fonts,
             palette: &palette,
+            selection: None,
             scrollbar_active: false,
         };
         renderer.render_frame(&mut pixels_close, w as usize, h as usize, true, &ctx_close);
@@ -1704,6 +1725,7 @@ mod tests {
             settings: &settings,
             fonts: &fonts,
             palette: &palette,
+            selection: None,
             scrollbar_active: false,
         };
         renderer.render_frame(&mut pixels, w as usize, h as usize, true, &ctx);
@@ -1713,5 +1735,48 @@ mod tests {
         assert_eq!(pixels[top * w as usize + (left - 1)], opaque(theme.bg));
         assert_eq!(pixels[(top - 1) * w as usize + left], opaque(theme.bg));
         assert_eq!(pixels[top * w as usize + left], opaque(theme.ansi[1]));
+    }
+
+    #[test]
+    fn selected_terminal_cells_use_the_selection_background() {
+        let mut renderer = Renderer::new();
+        let (cell_w, cell_h) = renderer.cell_size();
+        let fonts = crate::settings::discover_fonts();
+        let settings = Settings::default();
+        let terminal = {
+            let mut terminal = Terminal::new(8, 2);
+            terminal.feed(b"A");
+            terminal
+        };
+        let chrome = WindowChrome::new(Instant::now());
+        let palette = CommandPalette::new();
+        let selection = Some(SelectionRange::new(
+            crate::selection::CellPosition { col: 1, row: 0 },
+            crate::selection::CellPosition { col: 1, row: 0 },
+        ));
+        let w = 240_u32;
+        let h = 160_u32;
+        let mut pixels = vec![0_u32; (w * h) as usize];
+        let ctx = FrameContext {
+            terminal: &terminal,
+            size: PhysicalSize::new(w, h),
+            chrome: &chrome,
+            now: Instant::now(),
+            maximized: false,
+            corner_radius: 0,
+            settings: &settings,
+            fonts: &fonts,
+            palette: &palette,
+            selection,
+            scrollbar_active: false,
+        };
+        renderer.render_frame(&mut pixels, w as usize, h as usize, true, &ctx);
+
+        let x = cell_w as usize + cell_w as usize + cell_w as usize / 2;
+        let y = CONTENT_TOP as usize + cell_h as usize / 2;
+        assert_eq!(
+            pixels[y * w as usize + x],
+            opaque(settings.theme().palette_selected)
+        );
     }
 }

@@ -2,6 +2,7 @@ use std::collections::VecDeque;
 
 use vte::{Params, Parser, Perform};
 
+use crate::selection::SelectionRange;
 use crate::settings::Theme;
 
 const DEFAULT_SCROLLBACK_LIMIT: usize = 5000;
@@ -172,6 +173,39 @@ impl Terminal {
     pub fn mouse_modes(&self) -> MouseModes {
         self.screen.mouse_modes
     }
+
+    pub fn bracketed_paste_enabled(&self) -> bool {
+        self.screen.bracketed_paste
+    }
+
+    pub fn selected_text(&self, range: SelectionRange) -> String {
+        let start_col = range.start.col.min(self.screen.cols - 1);
+        let start_row = range.start.row.min(self.screen.rows - 1);
+        let end_col = range.end.col.min(self.screen.cols - 1);
+        let end_row = range.end.row.min(self.screen.rows - 1);
+        let mut output = String::new();
+
+        for row in start_row..=end_row {
+            let first_col = if row == start_row { start_col } else { 0 };
+            let last_col = if row == end_row {
+                end_col
+            } else {
+                self.screen.cols - 1
+            };
+            let mut line = (first_col..=last_col)
+                .map(|col| self.screen.visible_cell(col, row).ch)
+                .collect::<String>();
+            while line.ends_with(' ') {
+                line.pop();
+            }
+            output.push_str(&line);
+            if row < end_row {
+                output.push('\n');
+            }
+        }
+
+        output
+    }
 }
 
 struct SavedScreen {
@@ -196,6 +230,7 @@ struct Screen {
     background: TermColor,
     bold: bool,
     mouse_modes: MouseModes,
+    bracketed_paste: bool,
     scrollback: VecDeque<Vec<Cell>>,
     scrollback_limit: usize,
     scroll_offset: usize,
@@ -219,6 +254,7 @@ impl Screen {
             background: TermColor::DefaultBg,
             bold: false,
             mouse_modes: MouseModes::default(),
+            bracketed_paste: false,
             scrollback: VecDeque::new(),
             scrollback_limit: DEFAULT_SCROLLBACK_LIMIT,
             scroll_offset: 0,
@@ -627,6 +663,7 @@ impl Perform for Screen {
                     1002 => self.mouse_modes.button_motion = enabled,
                     1003 => self.mouse_modes.any_motion = enabled,
                     1006 => self.mouse_modes.sgr_encoding = enabled,
+                    2004 => self.bracketed_paste = enabled,
                     _ => {}
                 }
             }
@@ -703,6 +740,7 @@ impl Perform for Screen {
                 self.foreground = TermColor::DefaultFg;
                 self.background = TermColor::DefaultBg;
                 self.bold = false;
+                self.bracketed_paste = false;
             }
             _ => {}
         }
@@ -807,6 +845,18 @@ mod tests {
     }
 
     #[test]
+    fn selected_text_copies_across_rows_and_omits_trailing_padding() {
+        let mut terminal = Terminal::new(8, 2);
+        terminal.feed(b"hello   \r\nworld   ");
+        let range = SelectionRange::new(
+            crate::selection::CellPosition { col: 1, row: 0 },
+            crate::selection::CellPosition { col: 4, row: 1 },
+        );
+
+        assert_eq!(terminal.selected_text(range), "ello\nworld");
+    }
+
+    #[test]
     fn wraps_and_scrolls_when_the_grid_fills() {
         let mut terminal = Terminal::new(3, 2);
         terminal.feed(b"abcdefg");
@@ -854,6 +904,15 @@ mod tests {
         terminal.feed(b"\x1b[?1000l");
         assert!(!terminal.mouse_modes().enabled());
         assert!(terminal.mouse_modes().sgr_encoding);
+    }
+
+    #[test]
+    fn tracks_bracketed_paste_mode() {
+        let mut terminal = Terminal::new(8, 2);
+        terminal.feed(b"\x1b[?2004h");
+        assert!(terminal.bracketed_paste_enabled());
+        terminal.feed(b"\x1b[?2004l");
+        assert!(!terminal.bracketed_paste_enabled());
     }
 
     #[test]

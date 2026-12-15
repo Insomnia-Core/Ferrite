@@ -6,6 +6,7 @@ description = "A small Rust-based graphical terminal emulator"
 license = "MIT"
 
 [dependencies]
+arboard = { version = "3.7.0", default-features = false, features = ["wayland-data-control"] }
 fontdue = "0.9"
 portable-pty = "0.9"
 raw-window-handle = { version = "0.6", features = ["std"] }

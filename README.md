@@ -19,6 +19,9 @@ Ferrite is a small Rust-based graphical terminal emulator.
 - Supports scrollable terminal history with an interactive scrollbar, mouse
   wheel scrolling, `Shift+PageUp`/`Shift+PageDown`/`Shift+Home`/`Shift+End`,
   and alternate screen buffers (`?47`/`?1047`/`?1049`).
+- Selects visible terminal text by dragging with the left mouse button. Right
+  click copies a selection, or pastes clipboard text when nothing is selected.
+  Hold Shift while dragging to select when a terminal app captures mouse input.
 - Provides a `Ctrl+Shift+P` Command Palette exposing Theme (9 built-in themes
   and corner radius), Font (family, size, line height), Scrolling (scrollback
   limit, wheel speed, scroll-on-output/input, scrollbar visibility, clear/jump
@@ -31,8 +34,8 @@ Ferrite is a small Rust-based graphical terminal emulator.
 Double-click the top strip to maximize/restore. Press `Super+Shift+F` to toggle
 native borderless fullscreen.
 
-This is a lightweight terminal emulator and does not yet provide text selection
-or full Unicode font shaping.
+This is a lightweight terminal emulator and does not yet provide full Unicode
+font shaping.
 
 The optional bundled FiraCode Nerd Font is distributed under the SIL Open Font
 License 1.1; see `assets/FiraCode-OFL.txt`.

@@ -1,6 +1,7 @@
 mod palette;
 mod pty;
 mod render;
+mod selection;
 mod settings;
 mod surface;
 mod terminal;
@@ -13,6 +14,7 @@ use std::time::{Duration, Instant};
 use palette::{CommandPalette, PaletteOutcome, ScrollCommand, WindowCommand};
 use pty::{PtySession, UserEvent};
 use render::{FrameContext, Renderer};
+use selection::{CellPosition, TextSelection};
 use settings::{discover_fonts, discover_shells, FontOption, Settings};
 use surface::WindowSurface;
 use terminal::Terminal;
@@ -74,6 +76,11 @@ fn main() -> Result<(), Box<dyn Error>> {
     )?;
     let mut modifiers = ModifiersState::empty();
     let mut mouse_buttons = MouseButtons::default();
+    let mut selection = TextSelection::default();
+    let mut clipboard = arboard::Clipboard::new().ok();
+    if clipboard.is_none() {
+        eprintln!("Could not initialize the system clipboard");
+    }
     let mut scroll_accumulator = 0.0_f64;
     let mut scrollbar_drag: Option<f64> = None;
     let mut scrollbar_hovered = false;
@@ -107,6 +114,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                     if size.width > 0 && size.height > 0 {
                         let (cols, rows) = content_grid(size, renderer.cell_size());
                         terminal.resize(cols, rows);
+                        selection.clear();
                         if let Err(error) = session.resize(cols as u16, rows as u16, size) {
                             eprintln!("Could not resize PTY: {error}");
                         }
@@ -128,6 +136,13 @@ fn main() -> Result<(), Box<dyn Error>> {
                             window.request_redraw();
                             return;
                         }
+                    }
+                    if selection.is_dragging() && !palette.is_open() {
+                        selection.extend(clamped_selection_cell(
+                            position,
+                            renderer.cell_size(),
+                            &terminal,
+                        ));
                     }
 
                     chrome.update_manual_resize(position, &window);
@@ -158,7 +173,8 @@ fn main() -> Result<(), Box<dyn Error>> {
                     });
                     window.request_redraw();
 
-                    if target_hit == HitTarget::Content
+                    if !selection.is_dragging()
+                        && target_hit == HitTarget::Content
                         && !scrollbar_hovered
                         && modes.reports_motion(mouse_buttons.any())
                     {
@@ -278,8 +294,84 @@ fn main() -> Result<(), Box<dyn Error>> {
                         }
                     }
 
+                    if button == MouseButton::Left
+                        && state == ElementState::Released
+                        && selection.is_dragging()
+                    {
+                        selection.finish();
+                        window.request_redraw();
+                        return;
+                    }
+
                     if palette.is_open() {
                         return;
+                    }
+
+                    if button == MouseButton::Right && target_hit == HitTarget::Content {
+                        if state == ElementState::Pressed && scrollbar_drag.is_none() {
+                            if let Some(position) = chrome.pointer() {
+                                if terminal_selection_cell(
+                                    position,
+                                    renderer.cell_size(),
+                                    &terminal,
+                                )
+                                .is_some()
+                                {
+                                    if let Some(range) = selection.range() {
+                                        let text = terminal.selected_text(range);
+                                        if let Some(clipboard) = clipboard.as_mut() {
+                                            if let Err(error) = clipboard.set_text(text) {
+                                                eprintln!("Could not copy selection: {error}");
+                                            }
+                                        }
+                                    } else if let Some(clipboard) = clipboard.as_mut() {
+                                        match clipboard.get_text() {
+                                            Ok(text) if !text.is_empty() => {
+                                                if settings.scroll_on_input
+                                                    && terminal.is_scrolled()
+                                                {
+                                                    terminal.scroll_to_bottom();
+                                                }
+                                                let bytes = paste_bytes(
+                                                    &text,
+                                                    terminal.bracketed_paste_enabled(),
+                                                );
+                                                if let Err(error) = session.write(&bytes) {
+                                                    eprintln!(
+                                                        "Could not paste from clipboard: {error}"
+                                                    );
+                                                }
+                                            }
+                                            Ok(_) => {}
+                                            Err(error) => {
+                                                eprintln!(
+                                                    "Could not read system clipboard: {error}"
+                                                );
+                                            }
+                                        }
+                                    }
+                                    window.request_redraw();
+                                }
+                            }
+                        }
+                        return;
+                    }
+
+                    if button == MouseButton::Left
+                        && state == ElementState::Pressed
+                        && target_hit == HitTarget::Content
+                        && scrollbar_drag.is_none()
+                        && (!modes.enabled() || modifiers.shift_key())
+                    {
+                        if let Some(position) = chrome.pointer() {
+                            if let Some(cell) =
+                                terminal_selection_cell(position, renderer.cell_size(), &terminal)
+                            {
+                                selection.begin(cell);
+                                window.request_redraw();
+                                return;
+                            }
+                        }
                     }
 
                     if target_hit == HitTarget::Content && scrollbar_drag.is_none() {
@@ -492,6 +584,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                         settings: &settings,
                         fonts: &fonts,
                         palette: &palette,
+                        selection: selection.range(),
                         scrollbar_active: !palette.is_open()
                             && (scrollbar_hovered || scrollbar_drag.is_some()),
                     };
@@ -573,6 +666,42 @@ fn apply_palette_outcome(
     {
         window.request_redraw();
     }
+}
+
+fn terminal_selection_cell(
+    position: PhysicalPosition<f64>,
+    cell_size: (u32, u32),
+    terminal: &Terminal,
+) -> Option<CellPosition> {
+    let (col, row) = terminal_cell(position, cell_size)?;
+    (col < terminal.cols() && row < terminal.rows()).then_some(CellPosition { col, row })
+}
+
+fn clamped_selection_cell(
+    position: PhysicalPosition<f64>,
+    cell_size: (u32, u32),
+    terminal: &Terminal,
+) -> CellPosition {
+    let cell_width = f64::from(cell_size.0.max(1));
+    let cell_height = f64::from(cell_size.1.max(1));
+    let col = ((position.x - cell_width) / cell_width).floor() as isize;
+    let row = ((position.y - f64::from(window_chrome::CONTENT_TOP)) / cell_height).floor() as isize;
+    CellPosition {
+        col: col.clamp(0, terminal.cols().saturating_sub(1) as isize) as usize,
+        row: row.clamp(0, terminal.rows().saturating_sub(1) as isize) as usize,
+    }
+}
+
+fn paste_bytes(text: &str, bracketed_paste: bool) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(text.len() + if bracketed_paste { 12 } else { 0 });
+    if bracketed_paste {
+        bytes.extend_from_slice(b"\x1b[200~");
+    }
+    bytes.extend_from_slice(text.as_bytes());
+    if bracketed_paste {
+        bytes.extend_from_slice(b"\x1b[201~");
+    }
+    bytes
 }
 
 fn is_command_palette_shortcut(
@@ -920,6 +1049,32 @@ fn mouse_report(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bracketed_paste_wraps_clipboard_text_only_when_requested() {
+        assert_eq!(paste_bytes("hello", false), b"hello");
+        assert_eq!(paste_bytes("hello", true), b"\x1b[200~hello\x1b[201~");
+    }
+
+    #[test]
+    fn selection_coordinates_clamp_to_visible_terminal_cells() {
+        let terminal = Terminal::new(5, 3);
+        let cell_size = (10, 20);
+        let top_left =
+            clamped_selection_cell(PhysicalPosition::new(-20.0, -20.0), cell_size, &terminal);
+        let bottom_right =
+            clamped_selection_cell(PhysicalPosition::new(1000.0, 1000.0), cell_size, &terminal);
+        assert_eq!(top_left, CellPosition { col: 0, row: 0 });
+        assert_eq!(bottom_right, CellPosition { col: 4, row: 2 });
+        assert_eq!(
+            terminal_selection_cell(
+                PhysicalPosition::new(10.0, f64::from(window_chrome::CONTENT_TOP)),
+                cell_size,
+                &terminal
+            ),
+            Some(CellPosition { col: 0, row: 0 })
+        );
+    }
 
     #[test]
     fn maps_printable_and_control_keys() {
