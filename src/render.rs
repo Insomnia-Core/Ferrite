@@ -10,7 +10,7 @@ use winit::window::Window;
 
 use crate::terminal::{Cell, Terminal};
 use crate::window_chrome::{
-    ChromeButton, WindowChrome, CONTENT_PADDING, CONTENT_TOP, CORNER_RADIUS,
+    ChromeButton, WindowChrome, CONTENT_PADDING, CONTENT_TOP, CORNER_RADIUS, ROUNDED_CORNERS,
 };
 
 const FONT_SIZE: f32 = 20.0;
@@ -133,6 +133,11 @@ impl Renderer {
                     );
                 }
             }
+
+            if ROUNDED_CORNERS {
+                let radius = if maximized { 0 } else { CORNER_RADIUS };
+                canvas.fill_corners_mask(width as usize, height as usize, radius, BACKGROUND);
+            }
         }
 
         buffer.present()
@@ -237,6 +242,70 @@ impl Canvas<'_> {
         }
     }
 
+    fn fill_corners_mask(&mut self, width: usize, height: usize, radius: u32, color: u32) {
+        if radius == 0 || width < (radius * 2) as usize || height < (radius * 2) as usize {
+            return;
+        }
+        let radius = radius as usize;
+        let radius_squared = (radius * radius) as isize;
+
+        // Top-left corner: outside the rounded rect.
+        for y in 0..radius {
+            for x in 0..radius {
+                let dx = x as isize - radius as isize;
+                let dy = y as isize - radius as isize;
+                if dx * dx + dy * dy > radius_squared {
+                    let index = y * width + x;
+                    if index < self.pixels.len() {
+                        self.pixels[index] = color;
+                    }
+                }
+            }
+        }
+
+        // Top-right corner.
+        for y in 0..radius {
+            for x in (width - radius)..width {
+                let dx = x as isize - (width - radius) as isize;
+                let dy = y as isize - radius as isize;
+                if dx * dx + dy * dy > radius_squared {
+                    let index = y * width + x;
+                    if index < self.pixels.len() {
+                        self.pixels[index] = color;
+                    }
+                }
+            }
+        }
+
+        // Bottom-left corner.
+        for y in (height - radius)..height {
+            for x in 0..radius {
+                let dx = x as isize - radius as isize;
+                let dy = y as isize - (height - radius) as isize;
+                if dx * dx + dy * dy > radius_squared {
+                    let index = y * width + x;
+                    if index < self.pixels.len() {
+                        self.pixels[index] = color;
+                    }
+                }
+            }
+        }
+
+        // Bottom-right corner.
+        for y in (height - radius)..height {
+            for x in (width - radius)..width {
+                let dx = x as isize - (width - radius) as isize;
+                let dy = y as isize - (height - radius) as isize;
+                if dx * dx + dy * dy > radius_squared {
+                    let index = y * width + x;
+                    if index < self.pixels.len() {
+                        self.pixels[index] = color;
+                    }
+                }
+            }
+        }
+    }
+
     fn draw_glyph(&mut self, geometry: CellGeometry, foreground: u32, opacity: f32, glyph: &Glyph) {
         let CellGeometry {
             left,
@@ -314,5 +383,49 @@ mod tests {
         assert_eq!(blend(0xffffff, 0x000000, 0), 0x000000);
         assert_eq!(blend(0xffffff, 0x000000, 255), 0xffffff);
         assert_eq!(blend(0xffffff, 0x000000, 127), 0x7f7f7f);
+    }
+
+    #[test]
+    fn fill_corners_mask_rounds_the_four_corners() {
+        const W: usize = 20;
+        const H: usize = 10;
+        const R: u32 = 4;
+        const BG: u32 = 0x101014;
+        const OTHER: u32 = 0xffffff;
+
+        let mut pixels = [OTHER; 200];
+        let mut canvas = Canvas {
+            pixels: &mut pixels,
+            width: W,
+            height: H,
+        };
+        canvas.fill_corners_mask(W, H, R, BG);
+
+        // Corner regions outside the rounded rect should be BACKGROUND.
+        let mut corner_count = 0;
+        for y in 0..R as usize {
+            for x in 0..R as usize {
+                let dx = x as isize - R as isize;
+                let dy = y as isize - R as isize;
+                if dx * dx + dy * dy > (R * R) as isize {
+                    assert_eq!(pixels[y * W + x], BG);
+                    corner_count += 1;
+                }
+            }
+        }
+        assert!(corner_count > 0, "corners should be masked");
+
+        // Center area should be untouched (still OTHER).
+        assert_eq!(pixels[(H / 2) * W + (W / 2)], OTHER);
+
+        // Zero radius is a no-op.
+        let mut pixels2 = [OTHER; 200];
+        let mut canvas2 = Canvas {
+            pixels: &mut pixels2,
+            width: W,
+            height: H,
+        };
+        canvas2.fill_corners_mask(W, H, 0, BG);
+        assert_eq!(pixels2[(H / 2) * W + (W / 2)], OTHER);
     }
 }

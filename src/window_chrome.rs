@@ -7,6 +7,7 @@ pub const RESIZE_MARGIN: f64 = 6.0;
 pub const DRAG_STRIP_H: f64 = 30.0;
 pub const HOT_W: f64 = 150.0;
 pub const HOT_H: f64 = 38.0;
+pub const ROUNDED_CORNERS: bool = true;
 // Rounded transient controls; window-level alpha corners stay disabled below.
 pub const CORNER_RADIUS: u32 = 8;
 pub const FADE_MS: u64 = 150;
