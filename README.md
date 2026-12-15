@@ -116,4 +116,4 @@ cargo build --release
 ./scripts/install-user-desktop.sh
 ```
 
-***<center>Made with ❤️</center>***
+***<center>Made with <3</center>***
