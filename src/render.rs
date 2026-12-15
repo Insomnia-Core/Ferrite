@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::num::NonZeroU32;
 use std::sync::Arc;
+use std::time::Instant;
 
 use fontdue::{Font, FontSettings, Metrics};
 use softbuffer::Surface;
@@ -8,6 +9,9 @@ use winit::dpi::PhysicalSize;
 use winit::window::Window;
 
 use crate::terminal::{Cell, Terminal};
+use crate::window_chrome::{
+    ChromeButton, WindowChrome, CONTENT_PADDING, CONTENT_TOP, CORNER_RADIUS,
+};
 
 const FONT_SIZE: f32 = 20.0;
 const BACKGROUND: u32 = 0x101014;
@@ -58,6 +62,9 @@ impl Renderer {
         surface: &mut Surface<Arc<Window>, Arc<Window>>,
         terminal: &Terminal,
         size: PhysicalSize<u32>,
+        chrome: &WindowChrome,
+        now: Instant,
+        maximized: bool,
     ) -> Result<(), softbuffer::SoftBufferError> {
         let width = size.width.max(1);
         let height = size.height.max(1);
@@ -87,14 +94,41 @@ impl Renderer {
                     let glyph = self.glyph(cell.ch);
                     canvas.draw_cell(
                         CellGeometry {
-                            left: col * cell_width,
-                            top: row * cell_height,
+                            left: CONTENT_PADDING as usize + col * cell_width,
+                            top: CONTENT_TOP as usize + row * cell_height,
                             width: cell_width,
                             height: cell_height,
                             baseline,
                         },
                         cell,
                         cursor == (col, row),
+                        glyph,
+                    );
+                }
+            }
+
+            let opacity = chrome.opacity(now);
+            if opacity > 0.01 {
+                let hovered = chrome.hovered_button(size, now);
+                for rect in WindowChrome::button_rects(size) {
+                    let close_hovered =
+                        rect.button == ChromeButton::Close && hovered == Some(ChromeButton::Close);
+                    let background = if close_hovered { 0xc42b1c } else { 0x37383d };
+                    let alpha = (opacity * 224.0).round() as u8;
+                    canvas.fill_rounded_rect(rect, background, alpha, CORNER_RADIUS);
+
+                    let glyph = self.glyph(rect.button.glyph(maximized));
+                    let icon_baseline = (rect.height as f32 - cell_height as f32) / 2.0 + baseline;
+                    canvas.draw_glyph(
+                        CellGeometry {
+                            left: rect.x as usize,
+                            top: rect.y as usize,
+                            width: rect.width as usize,
+                            height: rect.height as usize,
+                            baseline: icon_baseline,
+                        },
+                        0xf1f1f1,
+                        opacity,
                         glyph,
                     );
                 }
@@ -134,7 +168,7 @@ impl Canvas<'_> {
             top,
             width: cell_width,
             height: cell_height,
-            baseline,
+            baseline: _,
         } = geometry;
         let (foreground, background) = if is_cursor {
             (cell.bg, cell.fg)
@@ -142,18 +176,75 @@ impl Canvas<'_> {
             (cell.fg, cell.bg)
         };
 
-        for y in 0..cell_height {
+        self.fill_rect(left, top, cell_width, cell_height, background);
+        self.draw_glyph(geometry, foreground, 1.0, glyph);
+    }
+
+    fn fill_rect(&mut self, left: usize, top: usize, width: usize, height: usize, color: u32) {
+        for y in 0..height {
             let py = top + y;
             if py >= self.height {
                 continue;
             }
-            for x in 0..cell_width {
+            for x in 0..width {
                 let px = left + x;
                 if px < self.width {
-                    self.pixels[py * self.width + px] = background;
+                    self.pixels[py * self.width + px] = color;
                 }
             }
         }
+    }
+
+    fn fill_rounded_rect(
+        &mut self,
+        rect: crate::window_chrome::ButtonRect,
+        color: u32,
+        alpha: u8,
+        radius: u32,
+    ) {
+        let left = rect.x as usize;
+        let top = rect.y as usize;
+        let width = rect.width as usize;
+        let height = rect.height as usize;
+        let radius = (radius as usize).min(width / 2).min(height / 2);
+        let radius_squared = (radius * radius) as isize;
+        for y in 0..height {
+            for x in 0..width {
+                let corner_x = if x < radius {
+                    radius as isize - x as isize - 1
+                } else if x >= width - radius {
+                    x as isize - (width - radius) as isize
+                } else {
+                    0
+                };
+                let corner_y = if y < radius {
+                    radius as isize - y as isize - 1
+                } else if y >= height - radius {
+                    y as isize - (height - radius) as isize
+                } else {
+                    0
+                };
+                if corner_x * corner_x + corner_y * corner_y > radius_squared {
+                    continue;
+                }
+                let px = left + x;
+                let py = top + y;
+                if px < self.width && py < self.height {
+                    let index = py * self.width + px;
+                    self.pixels[index] = blend(color, self.pixels[index], alpha);
+                }
+            }
+        }
+    }
+
+    fn draw_glyph(&mut self, geometry: CellGeometry, foreground: u32, opacity: f32, glyph: &Glyph) {
+        let CellGeometry {
+            left,
+            top,
+            width: cell_width,
+            height: cell_height,
+            baseline,
+        } = geometry;
 
         let centered_advance = ((cell_width as f32 - glyph.metrics.advance_width) / 2.0).round();
         let glyph_left = left as isize + centered_advance as isize + glyph.metrics.xmin as isize;
@@ -179,7 +270,8 @@ impl Canvas<'_> {
                 let coverage = glyph.bitmap[y * glyph.metrics.width + x];
                 if coverage > 0 {
                     let index = py as usize * self.width + px as usize;
-                    self.pixels[index] = blend(foreground, background, coverage);
+                    let alpha = (f32::from(coverage) * opacity).round() as u8;
+                    self.pixels[index] = blend(foreground, self.pixels[index], alpha);
                 }
             }
         }
@@ -212,6 +304,9 @@ mod tests {
         assert!(height > 8);
         assert!(renderer.font.has_glyph('\u{e0b0}'));
         assert!(renderer.font.has_glyph('\u{f120}'));
+        assert!(renderer.font.has_glyph('\u{f2d0}'));
+        assert!(renderer.font.has_glyph('\u{f2d1}'));
+        assert!(renderer.font.has_glyph('\u{f00d}'));
     }
 
     #[test]

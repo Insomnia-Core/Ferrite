@@ -29,6 +29,24 @@ pub struct Terminal {
     screen: Screen,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MouseModes {
+    pub button_press: bool,
+    pub button_motion: bool,
+    pub any_motion: bool,
+    pub sgr_encoding: bool,
+}
+
+impl MouseModes {
+    pub fn enabled(self) -> bool {
+        self.button_press || self.button_motion || self.any_motion
+    }
+
+    pub fn reports_motion(self, button_down: bool) -> bool {
+        self.any_motion || (self.button_motion && button_down)
+    }
+}
+
 impl Terminal {
     pub fn new(cols: usize, rows: usize) -> Self {
         Self {
@@ -62,6 +80,10 @@ impl Terminal {
     pub fn cell(&self, col: usize, row: usize) -> Cell {
         self.screen.cells[row * self.screen.cols + col]
     }
+
+    pub fn mouse_modes(&self) -> MouseModes {
+        self.screen.mouse_modes
+    }
 }
 
 struct Screen {
@@ -75,6 +97,7 @@ struct Screen {
     foreground: u32,
     background: u32,
     bold: bool,
+    mouse_modes: MouseModes,
 }
 
 impl Screen {
@@ -92,6 +115,7 @@ impl Screen {
             foreground: DEFAULT_FOREGROUND,
             background: DEFAULT_BACKGROUND,
             bold: false,
+            mouse_modes: MouseModes::default(),
         }
     }
 
@@ -310,11 +334,23 @@ impl Perform for Screen {
         }
     }
 
-    fn csi_dispatch(&mut self, params: &Params, _intermediates: &[u8], ignore: bool, action: char) {
+    fn csi_dispatch(&mut self, params: &Params, intermediates: &[u8], ignore: bool, action: char) {
         if ignore {
             return;
         }
         let params = Self::params(params);
+        if intermediates.contains(&b'?') && matches!(action, 'h' | 'l') {
+            let enabled = action == 'h';
+            for mode in &params {
+                match mode {
+                    1000 => self.mouse_modes.button_press = enabled,
+                    1002 => self.mouse_modes.button_motion = enabled,
+                    1003 => self.mouse_modes.any_motion = enabled,
+                    1006 => self.mouse_modes.sgr_encoding = enabled,
+                    _ => {}
+                }
+            }
+        }
         match action {
             'A' => self.move_cursor(
                 self.cursor_x,
@@ -482,5 +518,24 @@ mod tests {
         terminal.feed(b"\x1b[38;2;12;34;56mX");
 
         assert_eq!(terminal.cell(0, 0).fg, 0x0c2238);
+    }
+
+    #[test]
+    fn tracks_private_mouse_reporting_modes() {
+        let mut terminal = Terminal::new(8, 2);
+        terminal.feed(b"\x1b[?1000;1006h");
+        assert_eq!(
+            terminal.mouse_modes(),
+            MouseModes {
+                button_press: true,
+                button_motion: false,
+                any_motion: false,
+                sgr_encoding: true,
+            }
+        );
+
+        terminal.feed(b"\x1b[?1000l");
+        assert!(!terminal.mouse_modes().enabled());
+        assert!(terminal.mouse_modes().sgr_encoding);
     }
 }
