@@ -16,6 +16,7 @@ use crate::window_chrome::{
 };
 
 const UI_ICON_SIZE: f32 = 20.0;
+const CONTROLS_FADE_HEIGHT: u32 = 20;
 const UI_TEXT_SIZE: f32 = 14.0;
 const UI_SMALL_SIZE: f32 = 12.0;
 
@@ -316,8 +317,9 @@ impl Renderer {
                 width: pixel_width,
                 height: pixel_height,
             };
-            for y in 0..CONTROLS_HEIGHT {
-                let coverage = 1.0 - y as f32 / (CONTROLS_HEIGHT - 1) as f32;
+            for y in 0..=CONTROLS_HEIGHT + CONTROLS_FADE_HEIGHT {
+                let fade_row = y.saturating_sub(CONTROLS_HEIGHT);
+                let coverage = 1.0 - fade_row as f32 / CONTROLS_FADE_HEIGHT as f32;
                 let alpha = (255.0 * opacity * coverage).round() as u8;
                 canvas.fill_rect_alpha(left, y as usize, width, 1, theme.bg, alpha);
             }
@@ -1658,16 +1660,23 @@ mod tests {
         let content_top = renderer.cell_size().0 as usize;
         let sample = |x, y| pixels_min[y * w as usize + x];
         assert_eq!(sample(panel_left - 1, content_top), opaque(theme.ansi[4]));
-        assert_eq!(
-            sample(panel_left, content_top),
-            blend(
-                theme.bg,
-                opaque(theme.ansi[4]),
-                (255.0 * (1.0 - content_top as f32 / (CONTROLS_HEIGHT - 1) as f32)).round() as u8,
-            )
-        );
+        assert_eq!(sample(panel_left, content_top), opaque(theme.bg));
         assert_eq!(
             sample(panel_left, CONTROLS_HEIGHT as usize - 1),
+            opaque(theme.bg)
+        );
+        assert_eq!(
+            sample(
+                panel_left,
+                (CONTROLS_HEIGHT + CONTROLS_FADE_HEIGHT / 2) as usize
+            ),
+            blend(theme.bg, opaque(theme.ansi[4]), 128)
+        );
+        assert_eq!(
+            sample(
+                panel_left,
+                (CONTROLS_HEIGHT + CONTROLS_FADE_HEIGHT) as usize
+            ),
             opaque(theme.ansi[4])
         );
 
