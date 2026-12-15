@@ -2,8 +2,11 @@ use std::collections::HashSet;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
+#[cfg(target_os = "linux")]
+use std::process::Command;
 
 pub const BUNDLED_FONT_NAME: &str = "FiraCode Nerd Font Mono";
+const SETTINGS_VERSION: u32 = 2;
 pub const SYSTEM_DEFAULT_SHELL_NAME: &str = "System Default";
 pub const CORNER_RADIUS_PRESETS: &[u32] = &[0, 8, 12, 16, 20];
 pub const LINE_HEIGHT_PRESETS: &[u32] = &[100, 110, 120, 130, 140, 150];
@@ -262,10 +265,22 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
+        Self::default_for_fonts(&discover_fonts())
+    }
+}
+
+impl Settings {
+    fn default_for_fonts(fonts: &[FontOption]) -> Self {
+        let font_family = fonts
+            .iter()
+            .find(|font| font.path.is_some())
+            .or_else(|| fonts.first())
+            .map(|font| font.name.clone())
+            .unwrap_or_else(|| BUNDLED_FONT_NAME.to_owned());
         Self {
             theme_index: 0,
             corner_radius: crate::window_chrome::CORNER_RADIUS,
-            font_family: BUNDLED_FONT_NAME.to_owned(),
+            font_family,
             font_size: DEFAULT_FONT_SIZE,
             line_height_percent: 100,
             scrollback_limit: 5000,
@@ -278,9 +293,7 @@ impl Default for Settings {
             default_shell: None,
         }
     }
-}
 
-impl Settings {
     pub fn theme(&self) -> &'static Theme {
         &THEMES[self.theme_index.min(THEMES.len() - 1)]
     }
@@ -403,7 +416,8 @@ impl Settings {
     }
 
     pub fn parse(text: &str, fonts: &[FontOption]) -> Self {
-        let mut settings = Self::default();
+        let mut settings = Self::default_for_fonts(fonts);
+        let mut version = 1;
         for raw_line in text.lines() {
             let line = raw_line.trim();
             if line.is_empty() || line.starts_with('#') {
@@ -415,6 +429,11 @@ impl Settings {
             let key = key.trim();
             let value = value.trim();
             match key {
+                "version" => {
+                    if let Ok(parsed) = value.parse::<u32>() {
+                        version = parsed;
+                    }
+                }
                 "theme" => {
                     if let Some(index) = THEMES.iter().position(|theme| {
                         theme.id.eq_ignore_ascii_case(value)
@@ -487,12 +506,19 @@ impl Settings {
                 _ => {}
             }
         }
+        // Older Ferrite configs recorded the bundled font as the default. Move
+        // those configs to the system monospace once, while preserving an
+        // explicitly selected bundled font in configs written by this version.
+        if version < SETTINGS_VERSION && settings.font_family == BUNDLED_FONT_NAME {
+            settings.font_family = Self::default_for_fonts(fonts).font_family;
+        }
         settings
     }
 
     pub fn serialize(&self) -> String {
         format!(
-            "theme={}\ncorner_radius={}\nfont_family={}\nfont_size={}\nline_height_percent={}\nscrollback_limit={}\nscroll_speed={}\nscroll_on_output={}\nscroll_on_input={}\nshow_scrollbar={}\nwindow_width={}\nwindow_height={}\ndefault_shell={}\n",
+            "version={}\ntheme={}\ncorner_radius={}\nfont_family={}\nfont_size={}\nline_height_percent={}\nscrollback_limit={}\nscroll_speed={}\nscroll_on_output={}\nscroll_on_input={}\nshow_scrollbar={}\nwindow_width={}\nwindow_height={}\ndefault_shell={}\n",
+            SETTINGS_VERSION,
             self.theme().id,
             self.corner_radius,
             self.font_family,
@@ -511,11 +537,11 @@ impl Settings {
 
     pub fn load(fonts: &[FontOption]) -> Self {
         let Some(path) = config_path() else {
-            return Self::default();
+            return Self::default_for_fonts(fonts);
         };
         match fs::read_to_string(path) {
             Ok(content) => Self::parse(&content, fonts),
-            Err(_) => Self::default(),
+            Err(_) => Self::default_for_fonts(fonts),
         }
     }
 
@@ -561,22 +587,68 @@ fn config_path() -> Option<PathBuf> {
 
 pub fn discover_fonts() -> Vec<FontOption> {
     let mut seen = HashSet::new();
-    seen.insert(BUNDLED_FONT_NAME.to_ascii_lowercase());
-
     let mut discovered = Vec::new();
+    let preferred = system_default_monospace_font();
+    if let Some(font) = &preferred {
+        seen.insert(font.name.to_ascii_lowercase());
+        discovered.push(font.clone());
+    }
     for dir in font_search_dirs() {
         scan_font_dir(&dir, 0, &mut seen, &mut discovered);
     }
 
-    discovered.sort_by_key(|a| a.name.to_lowercase());
-
-    let mut fonts = Vec::with_capacity(discovered.len() + 1);
-    fonts.push(FontOption {
-        name: BUNDLED_FONT_NAME.to_owned(),
-        path: None,
+    let mut seen_paths = HashSet::new();
+    discovered.retain(|font| {
+        let Some(path) = &font.path else {
+            return true;
+        };
+        let canonical = fs::canonicalize(path).unwrap_or_else(|_| path.clone());
+        seen_paths.insert(canonical)
     });
-    fonts.extend(discovered);
+
+    if preferred.is_some() {
+        discovered[1..].sort_by_key(|font| font.name.to_lowercase());
+    } else {
+        discovered.sort_by_key(|font| font.name.to_lowercase());
+    }
+
+    let mut fonts = discovered;
+    if seen.insert(BUNDLED_FONT_NAME.to_ascii_lowercase()) {
+        fonts.push(FontOption {
+            name: BUNDLED_FONT_NAME.to_owned(),
+            path: None,
+        });
+    }
     fonts
+}
+
+#[cfg(target_os = "linux")]
+fn system_default_monospace_font() -> Option<FontOption> {
+    let output = Command::new("fc-match")
+        .args(["-f", "%{family}\\n%{file}\\n", "monospace"])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+
+    let output = String::from_utf8(output.stdout).ok()?;
+    let mut lines = output.lines();
+    let name = lines.next()?.split(',').next()?.trim();
+    let path = PathBuf::from(lines.next()?.trim());
+    if name.is_empty() || !path.is_file() {
+        return None;
+    }
+
+    Some(FontOption {
+        name: name.to_owned(),
+        path: Some(path),
+    })
+}
+
+#[cfg(not(target_os = "linux"))]
+fn system_default_monospace_font() -> Option<FontOption> {
+    None
 }
 
 fn font_search_dirs() -> Vec<PathBuf> {
@@ -894,6 +966,32 @@ mod tests {
     }
 
     #[test]
+    fn system_monospace_is_the_default_and_legacy_firacode_defaults_migrate() {
+        let fonts = vec![
+            FontOption {
+                name: "System Mono".to_owned(),
+                path: Some(PathBuf::from("/usr/share/fonts/SystemMono.ttf")),
+            },
+            FontOption {
+                name: BUNDLED_FONT_NAME.to_owned(),
+                path: None,
+            },
+        ];
+        assert_eq!(
+            Settings::default_for_fonts(&fonts).font_family,
+            "System Mono"
+        );
+        assert_eq!(
+            Settings::parse("font_family=FiraCode Nerd Font Mono\n", &fonts).font_family,
+            "System Mono"
+        );
+        assert_eq!(
+            Settings::parse("version=2\nfont_family=FiraCode Nerd Font Mono\n", &fonts).font_family,
+            BUNDLED_FONT_NAME
+        );
+    }
+
+    #[test]
     fn stepping_helpers_cycle_presets_and_themes() {
         let mut settings = Settings::default();
         assert_eq!(settings.theme().id, "ferrite-dark");
@@ -987,11 +1085,15 @@ mod tests {
     }
 
     #[test]
-    fn discover_fonts_includes_bundled_font_first_and_formats_names() {
+    fn discover_fonts_prefers_system_fonts_and_keeps_bundled_font_available() {
         let fonts = discover_fonts();
         assert!(!fonts.is_empty());
-        assert_eq!(fonts[0].name, BUNDLED_FONT_NAME);
-        assert!(fonts[0].path.is_none());
+        let bundled = fonts
+            .iter()
+            .position(|font| font.name == BUNDLED_FONT_NAME)
+            .expect("bundled font should remain available as a fallback/option");
+        assert!(fonts[bundled].path.is_none());
+        assert!(fonts[..bundled].iter().any(|font| font.path.is_some()));
 
         assert_eq!(format_font_name("IBMPlexMono-Regular"), "IBM Plex Mono");
         assert_eq!(format_font_name("Hack-Regular"), "Hack");

@@ -8,9 +8,9 @@ Ferrite is a small Rust-based graphical terminal emulator.
   inside a pseudo-terminal.
 - Accepts text, common control keys, arrow/navigation keys, `Ctrl+Arrow`
   word-by-word navigation, and `Alt+Backspace` / `Alt+Delete` word deletion.
-- Renders ANSI/VT-style text with bundled FiraCode Nerd Font Mono (default
-  20 px) or discovered system monospace fonts, with Powerline and Nerd Font
-  fallback glyphs.
+- Renders ANSI/VT-style text in the system monospace font by default, with
+  discovered fonts selectable from the Command Palette. Bundled FiraCode Nerd
+  Font Mono remains available as an optional font and glyph fallback.
 - Resizes the terminal grid and PTY when the window is resized or font size
   changes.
 - Uses a borderless window with true anti-aliased transparent rounded corners
@@ -34,8 +34,8 @@ native borderless fullscreen.
 This is a lightweight terminal emulator and does not yet provide text selection
 or full Unicode font shaping.
 
-The bundled FiraCode Nerd Font is distributed under the SIL Open Font License
-1.1; see `assets/FiraCode-OFL.txt`.
+The optional bundled FiraCode Nerd Font is distributed under the SIL Open Font
+License 1.1; see `assets/FiraCode-OFL.txt`.
 
 ## Development
 
