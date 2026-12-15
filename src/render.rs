@@ -6,6 +6,7 @@ use std::time::Instant;
 use fontdue::{Font, FontSettings, Metrics};
 use winit::dpi::PhysicalSize;
 
+use crate::palette::{CommandPalette, PaletteCategory, PaletteLayout};
 use crate::settings::{FontOption, Settings, Theme, BUNDLED_FONT_NAME, DEFAULT_FONT_SIZE};
 use crate::surface::WindowSurface;
 use crate::terminal::{Cell, Terminal};
@@ -15,7 +16,22 @@ use crate::window_chrome::{
 };
 
 const UI_ICON_SIZE: f32 = 20.0;
+const UI_TEXT_SIZE: f32 = 14.0;
+const UI_SMALL_SIZE: f32 = 12.0;
 const BUTTON_CORNER_RADIUS: u32 = 8;
+
+pub struct FrameContext<'a> {
+    pub terminal: &'a Terminal,
+    pub size: PhysicalSize<u32>,
+    pub chrome: &'a WindowChrome,
+    pub now: Instant,
+    pub maximized: bool,
+    pub corner_radius: u32,
+    pub settings: &'a Settings,
+    pub fonts: &'a [FontOption],
+    pub palette: &'a CommandPalette,
+    pub scrollbar_active: bool,
+}
 
 struct Glyph {
     metrics: Metrics,
@@ -114,162 +130,695 @@ impl Renderer {
         (self.cell_width, self.cell_height) != old_size
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub fn draw(
         &mut self,
         surface: &mut WindowSurface,
-        terminal: &Terminal,
-        size: PhysicalSize<u32>,
-        chrome: &WindowChrome,
-        now: Instant,
-        maximized: bool,
-        corner_radius: u32,
-        theme: &Theme,
-        show_scrollbar: bool,
-        scrollbar_active: bool,
+        ctx: &FrameContext<'_>,
     ) -> Result<(), Box<dyn Error>> {
-        let width = size.width.max(1);
-        let height = size.height.max(1);
+        let width = ctx.size.width.max(1);
+        let height = ctx.size.height.max(1);
         surface.draw(
             width,
             height,
             |pixels, pixel_width, pixel_height, supports_alpha| {
-                let cell_width = self.cell_width;
-                let cell_height = self.cell_height;
-                let baseline = self.baseline;
-                let cursor = terminal.visible_cursor();
-                pixels.fill(opaque(theme.bg));
+                self.render_frame(pixels, pixel_width, pixel_height, supports_alpha, ctx);
+            },
+        )
+    }
 
-                for row in 0..terminal.rows() {
-                    for col in 0..terminal.cols() {
-                        let cell = terminal.visible_cell(col, row);
-                        let glyph = self.terminal_glyph(cell.ch);
-                        let mut canvas = Canvas {
-                            pixels,
-                            width: pixel_width,
-                            height: pixel_height,
-                        };
-                        canvas.draw_cell(
-                            CellGeometry {
-                                left: CONTENT_PADDING as usize + col * cell_width,
-                                top: CONTENT_TOP as usize + row * cell_height,
-                                width: cell_width,
-                                height: cell_height,
-                                baseline,
-                            },
-                            cell,
-                            cursor == Some((col, row)),
-                            theme,
-                            glyph,
-                        );
-                    }
+    pub fn render_frame(
+        &mut self,
+        pixels: &mut [u32],
+        pixel_width: usize,
+        pixel_height: usize,
+        supports_alpha: bool,
+        ctx: &FrameContext<'_>,
+    ) {
+        let theme = ctx.settings.theme();
+        let cell_width = self.cell_width;
+        let cell_height = self.cell_height;
+        let baseline = self.baseline;
+        let cursor = ctx.terminal.visible_cursor();
+        pixels.fill(opaque(theme.bg));
+
+        for row in 0..ctx.terminal.rows() {
+            for col in 0..ctx.terminal.cols() {
+                let cell = ctx.terminal.visible_cell(col, row);
+                let glyph = self.terminal_glyph(cell.ch);
+                let mut canvas = Canvas {
+                    pixels,
+                    width: pixel_width,
+                    height: pixel_height,
+                };
+                canvas.draw_cell(
+                    CellGeometry {
+                        left: CONTENT_PADDING as usize + col * cell_width,
+                        top: CONTENT_TOP as usize + row * cell_height,
+                        width: cell_width,
+                        height: cell_height,
+                        baseline,
+                    },
+                    cell,
+                    cursor == Some((col, row)),
+                    theme,
+                    glyph,
+                );
+            }
+        }
+
+        if ctx.settings.show_scrollbar && !ctx.terminal.in_alt_screen() {
+            if let Some(sb) = scrollbar_rect(
+                ctx.size,
+                ctx.terminal.rows(),
+                ctx.terminal.scrollback_len(),
+                ctx.terminal.scroll_offset(),
+            ) {
+                let mut canvas = Canvas {
+                    pixels,
+                    width: pixel_width,
+                    height: pixel_height,
+                };
+                if ctx.scrollbar_active {
+                    canvas.fill_rounded_rect_xywh(
+                        sb.track_x as usize,
+                        sb.track_y as usize,
+                        sb.track_width as usize,
+                        sb.track_height as usize,
+                        theme.palette_surface,
+                        110,
+                        3,
+                    );
                 }
+                let (thumb_color, thumb_alpha) = if ctx.scrollbar_active {
+                    (theme.scrollbar_hover, 235)
+                } else if ctx.terminal.is_scrolled() {
+                    (theme.scrollbar_hover, 200)
+                } else {
+                    (theme.scrollbar, 155)
+                };
+                canvas.fill_rounded_rect_xywh(
+                    sb.track_x as usize,
+                    sb.thumb_y as usize,
+                    sb.track_width as usize,
+                    sb.thumb_height as usize,
+                    thumb_color,
+                    thumb_alpha,
+                    3,
+                );
+            }
+        }
 
-                if show_scrollbar && !terminal.in_alt_screen() {
-                    if let Some(sb) = scrollbar_rect(
-                        size,
-                        terminal.rows(),
-                        terminal.scrollback_len(),
-                        terminal.scroll_offset(),
-                    ) {
-                        let mut canvas = Canvas {
-                            pixels,
-                            width: pixel_width,
-                            height: pixel_height,
-                        };
-                        if scrollbar_active {
-                            canvas.fill_rounded_rect_xywh(
-                                sb.track_x as usize,
-                                sb.track_y as usize,
-                                sb.track_width as usize,
-                                sb.track_height as usize,
-                                theme.palette_surface,
-                                110,
-                                3,
-                            );
-                        }
-                        let (thumb_color, thumb_alpha) = if scrollbar_active {
-                            (theme.scrollbar_hover, 235)
-                        } else if terminal.is_scrolled() {
-                            (theme.scrollbar_hover, 200)
-                        } else {
-                            (theme.scrollbar, 155)
-                        };
-                        canvas.fill_rounded_rect_xywh(
-                            sb.track_x as usize,
-                            sb.thumb_y as usize,
-                            sb.track_width as usize,
-                            sb.thumb_height as usize,
-                            thumb_color,
-                            thumb_alpha,
-                            3,
-                        );
-                    }
-                }
+        let opacity = ctx.chrome.opacity(ctx.now);
+        if opacity > 0.01 {
+            let hovered = ctx.chrome.hovered_button(ctx.size, ctx.now);
+            let ui_line_metrics = self
+                .fallback_font
+                .horizontal_line_metrics(UI_ICON_SIZE)
+                .expect("the bundled Nerd Font should include horizontal line metrics");
+            for rect in WindowChrome::button_rects(ctx.size) {
+                let close_hovered =
+                    rect.button == ChromeButton::Close && hovered == Some(ChromeButton::Close);
+                let background = if close_hovered {
+                    0xc42b1c
+                } else {
+                    theme.chrome_button
+                };
+                let alpha = (opacity * 224.0).round() as u8;
+                let mut canvas = Canvas {
+                    pixels,
+                    width: pixel_width,
+                    height: pixel_height,
+                };
+                canvas.fill_rounded_rect(
+                    rect,
+                    background,
+                    alpha,
+                    BUTTON_CORNER_RADIUS.min(CORNER_RADIUS),
+                );
 
-                let opacity = chrome.opacity(now);
-                if opacity > 0.01 {
-                    let hovered = chrome.hovered_button(size, now);
-                    let ui_line_metrics = self
-                        .fallback_font
-                        .horizontal_line_metrics(UI_ICON_SIZE)
-                        .expect("the bundled Nerd Font should include horizontal line metrics");
-                    for rect in WindowChrome::button_rects(size) {
-                        let close_hovered = rect.button == ChromeButton::Close
-                            && hovered == Some(ChromeButton::Close);
-                        let background = if close_hovered {
-                            0xc42b1c
-                        } else {
-                            theme.chrome_button
-                        };
-                        let alpha = (opacity * 224.0).round() as u8;
-                        let mut canvas = Canvas {
-                            pixels,
-                            width: pixel_width,
-                            height: pixel_height,
-                        };
-                        canvas.fill_rounded_rect(
-                            rect,
-                            background,
-                            alpha,
-                            BUTTON_CORNER_RADIUS.min(CORNER_RADIUS),
-                        );
+                let glyph = self.ui_glyph(rect.button.glyph(ctx.maximized), UI_ICON_SIZE);
+                let icon_baseline = (rect.height as f32 - ui_line_metrics.new_line_size) / 2.0
+                    + ui_line_metrics.ascent;
+                let mut canvas = Canvas {
+                    pixels,
+                    width: pixel_width,
+                    height: pixel_height,
+                };
+                canvas.draw_glyph(
+                    CellGeometry {
+                        left: rect.x as usize,
+                        top: rect.y as usize,
+                        width: rect.width as usize,
+                        height: rect.height as usize,
+                        baseline: icon_baseline,
+                    },
+                    theme.chrome_button_fg,
+                    opacity,
+                    glyph,
+                );
+            }
+        }
 
-                        let glyph = self.ui_glyph(rect.button.glyph(maximized), UI_ICON_SIZE);
-                        let icon_baseline = (rect.height as f32 - ui_line_metrics.new_line_size)
-                            / 2.0
-                            + ui_line_metrics.ascent;
-                        let mut canvas = Canvas {
-                            pixels,
-                            width: pixel_width,
-                            height: pixel_height,
-                        };
-                        canvas.draw_glyph(
-                            CellGeometry {
-                                left: rect.x as usize,
-                                top: rect.y as usize,
-                                width: rect.width as usize,
-                                height: rect.height as usize,
-                                baseline: icon_baseline,
-                            },
-                            theme.chrome_button_fg,
-                            opacity,
-                            glyph,
-                        );
-                    }
-                }
+        if ctx.palette.is_open() {
+            self.draw_palette(
+                pixels,
+                pixel_width,
+                pixel_height,
+                ctx.size,
+                ctx.palette,
+                ctx.settings,
+                ctx.fonts,
+            );
+        }
 
-                if ROUNDED_CORNERS && corner_radius > 0 {
+        if ROUNDED_CORNERS && ctx.corner_radius > 0 {
+            let mut canvas = Canvas {
+                pixels,
+                width: pixel_width,
+                height: pixel_height,
+            };
+            canvas.stroke_rounded_window_border(ctx.corner_radius, theme.border);
+            canvas.apply_rounded_window_mask(ctx.corner_radius, supports_alpha);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_palette(
+        &mut self,
+        pixels: &mut [u32],
+        pixel_width: usize,
+        pixel_height: usize,
+        size: PhysicalSize<u32>,
+        palette: &CommandPalette,
+        settings: &Settings,
+        fonts: &[FontOption],
+    ) {
+        let theme = settings.theme();
+        let rows = palette.rows(settings, fonts);
+        let layout = PaletteLayout::compute(size, rows.len(), palette.view().is_root());
+
+        {
+            let mut canvas = Canvas {
+                pixels,
+                width: pixel_width,
+                height: pixel_height,
+            };
+            canvas.fill_rect_alpha(0, 0, pixel_width, pixel_height, 0x000000, 96);
+            canvas.fill_rounded_rect_xywh(
+                layout.modal.x as usize + 2,
+                layout.modal.y as usize + 4,
+                layout.modal.width as usize,
+                layout.modal.height as usize,
+                0x000000,
+                96,
+                12,
+            );
+            canvas.fill_rounded_rect_xywh(
+                layout.modal.x as usize,
+                layout.modal.y as usize,
+                layout.modal.width as usize,
+                layout.modal.height as usize,
+                theme.palette_bg,
+                252,
+                12,
+            );
+            canvas.stroke_rounded_rect_xywh(
+                layout.modal.x as usize,
+                layout.modal.y as usize,
+                layout.modal.width as usize,
+                layout.modal.height as usize,
+                theme.border,
+                255,
+                12,
+            );
+
+            canvas.fill_rounded_rect_xywh(
+                layout.search.x as usize,
+                layout.search.y as usize,
+                layout.search.width as usize,
+                layout.search.height as usize,
+                theme.palette_surface,
+                255,
+                8,
+            );
+            canvas.stroke_rounded_rect_xywh(
+                layout.search.x as usize,
+                layout.search.y as usize,
+                layout.search.width as usize,
+                layout.search.height as usize,
+                theme.palette_accent,
+                150,
+                8,
+            );
+        }
+
+        // Search prompt & query
+        let breadcrumb = palette.view().breadcrumb();
+        let breadcrumb_w = self.measure_ui_text(breadcrumb, UI_TEXT_SIZE);
+        let search_text_x = layout.search.x as usize + 10;
+        let search_text_y = layout.search.y as usize;
+        let search_text_h = layout.search.height as usize;
+        self.draw_ui_text_centered_y(
+            pixels,
+            pixel_width,
+            pixel_height,
+            search_text_x,
+            search_text_y,
+            search_text_h,
+            breadcrumb_w + 4,
+            breadcrumb,
+            UI_TEXT_SIZE,
+            theme.palette_accent,
+        );
+
+        let query_x = search_text_x + breadcrumb_w + 8;
+        let query_max_w =
+            (layout.search.x as usize + layout.search.width as usize).saturating_sub(query_x + 12);
+        if palette.query().is_empty() {
+            self.draw_ui_text_centered_y(
+                pixels,
+                pixel_width,
+                pixel_height,
+                query_x,
+                search_text_y,
+                search_text_h,
+                query_max_w,
+                "Search theme, font, scrolling settings...",
+                UI_TEXT_SIZE,
+                theme.palette_muted,
+            );
+        } else {
+            let drawn_w = self.draw_ui_text_centered_y(
+                pixels,
+                pixel_width,
+                pixel_height,
+                query_x,
+                search_text_y,
+                search_text_h,
+                query_max_w,
+                palette.query(),
+                UI_TEXT_SIZE,
+                theme.fg,
+            );
+            let mut canvas = Canvas {
+                pixels,
+                width: pixel_width,
+                height: pixel_height,
+            };
+            let caret_x = (query_x + drawn_w + 2).min(query_x + query_max_w);
+            canvas.fill_rect_alpha(
+                caret_x,
+                search_text_y + 8,
+                2,
+                search_text_h.saturating_sub(16),
+                theme.palette_accent,
+                235,
+            );
+        }
+
+        // Category tabs
+        if let Some(tabs) = layout.tabs {
+            for (cat, rect) in tabs {
+                let is_active = cat == palette.category();
+                let is_hovered = palette.hovered_tab() == Some(cat);
+                let (bg, alpha, fg) = if is_active {
+                    (
+                        theme.palette_accent,
+                        245,
+                        contrasting_fg(theme.palette_accent),
+                    )
+                } else if is_hovered {
+                    (theme.palette_selected, 210, theme.fg)
+                } else {
+                    (theme.palette_surface, 180, theme.palette_muted)
+                };
+                {
                     let mut canvas = Canvas {
                         pixels,
                         width: pixel_width,
                         height: pixel_height,
                     };
-                    canvas.stroke_rounded_window_border(corner_radius, theme.border);
-                    canvas.apply_rounded_window_mask(corner_radius, supports_alpha);
+                    canvas.fill_rounded_rect_xywh(
+                        rect.x as usize,
+                        rect.y as usize,
+                        rect.width as usize,
+                        rect.height as usize,
+                        bg,
+                        alpha,
+                        7,
+                    );
                 }
-            },
-        )
+                let label = cat.label();
+                let label_w = self.measure_ui_text(label, UI_SMALL_SIZE);
+                let text_x = rect.x as usize + (rect.width as usize).saturating_sub(label_w) / 2;
+                self.draw_ui_text_centered_y(
+                    pixels,
+                    pixel_width,
+                    pixel_height,
+                    text_x,
+                    rect.y as usize,
+                    rect.height as usize,
+                    rect.width as usize,
+                    label,
+                    UI_SMALL_SIZE,
+                    fg,
+                );
+            }
+        }
+
+        // Rows
+        let has_list_scrollbar = rows.len() > layout.visible_rows;
+        let row_right_reserve = if has_list_scrollbar { 8 } else { 0 };
+        if rows.is_empty() {
+            self.draw_ui_text_centered_y(
+                pixels,
+                pixel_width,
+                pixel_height,
+                layout.list.x as usize + 12,
+                layout.list.y as usize,
+                layout.row_height as usize,
+                layout.list.width as usize,
+                "No matching settings",
+                UI_TEXT_SIZE,
+                theme.palette_muted,
+            );
+        } else {
+            for visible_idx in 0..layout.visible_rows {
+                let abs_idx = palette.list_scroll() + visible_idx;
+                if abs_idx >= rows.len() {
+                    break;
+                }
+                let row = &rows[abs_idx];
+                let mut rect = layout.row_rect(visible_idx);
+                rect.width = rect.width.saturating_sub(row_right_reserve);
+                let is_selected = abs_idx == palette.selected();
+                let is_hovered = palette.hovered_row() == Some(abs_idx);
+
+                if is_selected || is_hovered {
+                    let mut canvas = Canvas {
+                        pixels,
+                        width: pixel_width,
+                        height: pixel_height,
+                    };
+                    let (bg, alpha) = if is_selected {
+                        (theme.palette_selected, 255)
+                    } else {
+                        (theme.palette_surface, 180)
+                    };
+                    canvas.fill_rounded_rect_xywh(
+                        rect.x as usize,
+                        rect.y as usize,
+                        rect.width as usize,
+                        rect.height as usize,
+                        bg,
+                        alpha,
+                        7,
+                    );
+                    if is_selected {
+                        canvas.fill_rounded_rect_xywh(
+                            rect.x as usize + 2,
+                            rect.y as usize + 6,
+                            3,
+                            (rect.height as usize).saturating_sub(12),
+                            theme.palette_accent,
+                            255,
+                            2,
+                        );
+                    }
+                }
+
+                let mut left_x = rect.x as usize + 12;
+                let right_edge = (rect.x + rect.width) as usize;
+
+                // Category badge in Root view
+                if palette.view().is_root() && rect.width >= 300 {
+                    let badge = match row.category {
+                        PaletteCategory::Theme => "Theme",
+                        PaletteCategory::Font => "Font",
+                        PaletteCategory::Scrolling => "Scroll",
+                        PaletteCategory::All => "All",
+                    };
+                    let badge_w = self.measure_ui_text(badge, UI_SMALL_SIZE) + 12;
+                    let badge_h = 20_usize;
+                    let badge_y =
+                        rect.y as usize + (rect.height as usize).saturating_sub(badge_h) / 2;
+                    {
+                        let mut canvas = Canvas {
+                            pixels,
+                            width: pixel_width,
+                            height: pixel_height,
+                        };
+                        canvas.fill_rounded_rect_xywh(
+                            left_x,
+                            badge_y,
+                            badge_w,
+                            badge_h,
+                            theme.palette_surface,
+                            220,
+                            5,
+                        );
+                    }
+                    self.draw_ui_text_centered_y(
+                        pixels,
+                        pixel_width,
+                        pixel_height,
+                        left_x + 6,
+                        badge_y,
+                        badge_h,
+                        badge_w,
+                        badge,
+                        UI_SMALL_SIZE,
+                        theme.palette_muted,
+                    );
+                    left_x += badge_w + 10;
+                }
+
+                // Right-side swatches & value pill
+                let mut right_cursor = right_edge.saturating_sub(10);
+                if let Some(value) = &row.value {
+                    let display = if row.adjustable {
+                        format!("< {value} >")
+                    } else {
+                        value.clone()
+                    };
+                    let text_w = self.measure_ui_text(&display, UI_SMALL_SIZE);
+                    let pill_w = text_w + 14;
+                    let pill_h = 22_usize;
+                    let pill_x = right_cursor.saturating_sub(pill_w);
+                    let pill_y =
+                        rect.y as usize + (rect.height as usize).saturating_sub(pill_h) / 2;
+                    if pill_x > left_x + 40 {
+                        let (pill_bg, pill_fg) = if row.active {
+                            (theme.palette_accent, contrasting_fg(theme.palette_accent))
+                        } else {
+                            (theme.palette_surface, theme.fg)
+                        };
+                        {
+                            let mut canvas = Canvas {
+                                pixels,
+                                width: pixel_width,
+                                height: pixel_height,
+                            };
+                            canvas.fill_rounded_rect_xywh(
+                                pill_x, pill_y, pill_w, pill_h, pill_bg, 235, 6,
+                            );
+                        }
+                        self.draw_ui_text_centered_y(
+                            pixels,
+                            pixel_width,
+                            pixel_height,
+                            pill_x + 7,
+                            pill_y,
+                            pill_h,
+                            pill_w,
+                            &display,
+                            UI_SMALL_SIZE,
+                            pill_fg,
+                        );
+                        right_cursor = pill_x.saturating_sub(8);
+                    }
+                }
+
+                if let Some(swatches) = row.swatches {
+                    let swatch_size = 12_usize;
+                    let swatch_gap = 3_usize;
+                    let total_swatch_w =
+                        swatches.len() * swatch_size + (swatches.len() - 1) * swatch_gap;
+                    if right_cursor > left_x + total_swatch_w + 40 {
+                        let start_x = right_cursor - total_swatch_w;
+                        let swatch_y = rect.y as usize
+                            + (rect.height as usize).saturating_sub(swatch_size) / 2;
+                        let mut canvas = Canvas {
+                            pixels,
+                            width: pixel_width,
+                            height: pixel_height,
+                        };
+                        for (idx, color) in swatches.iter().enumerate() {
+                            let sx = start_x + idx * (swatch_size + swatch_gap);
+                            canvas.fill_rounded_rect_xywh(
+                                sx,
+                                swatch_y,
+                                swatch_size,
+                                swatch_size,
+                                *color,
+                                255,
+                                3,
+                            );
+                            canvas.stroke_rounded_rect_xywh(
+                                sx,
+                                swatch_y,
+                                swatch_size,
+                                swatch_size,
+                                theme.border,
+                                220,
+                                3,
+                            );
+                        }
+                        right_cursor = start_x.saturating_sub(10);
+                    }
+                }
+
+                let title_max_w = right_cursor.saturating_sub(left_x + 6);
+                let title_color = theme.fg;
+                self.draw_ui_text_centered_y(
+                    pixels,
+                    pixel_width,
+                    pixel_height,
+                    left_x,
+                    rect.y as usize,
+                    rect.height as usize,
+                    title_max_w,
+                    &row.title,
+                    UI_TEXT_SIZE,
+                    title_color,
+                );
+            }
+
+            if has_list_scrollbar {
+                let track_x = (layout.list.x + layout.list.width).saturating_sub(4) as usize;
+                let track_y = layout.list.y as usize;
+                let track_h = layout.list.height as usize;
+                let thumb_h = ((layout.visible_rows as f32 / rows.len() as f32) * track_h as f32)
+                    .round()
+                    .clamp(18.0, track_h as f32) as usize;
+                let max_scroll = rows.len().saturating_sub(layout.visible_rows).max(1);
+                let frac = palette.list_scroll() as f32 / max_scroll as f32;
+                let thumb_y =
+                    track_y + (frac * track_h.saturating_sub(thumb_h) as f32).round() as usize;
+                let mut canvas = Canvas {
+                    pixels,
+                    width: pixel_width,
+                    height: pixel_height,
+                };
+                canvas.fill_rounded_rect_xywh(
+                    track_x,
+                    thumb_y,
+                    4,
+                    thumb_h,
+                    theme.scrollbar_hover,
+                    210,
+                    2,
+                );
+            }
+        }
+
+        // Footer hints
+        let hint = if palette.view().is_root() {
+            "Up/Dn Nav  Lt/Rt Adjust  Enter Open  Tab Filter  Esc Close"
+        } else {
+            "Up/Dn Preview  Enter Apply  Esc Back"
+        };
+        self.draw_ui_text_centered_y(
+            pixels,
+            pixel_width,
+            pixel_height,
+            layout.footer.x as usize + 6,
+            layout.footer.y as usize,
+            layout.footer.height as usize,
+            layout.footer.width as usize,
+            hint,
+            UI_SMALL_SIZE,
+            theme.palette_muted,
+        );
+    }
+
+    fn measure_ui_text(&self, text: &str, size_px: f32) -> usize {
+        text.chars()
+            .map(|ch| {
+                let rendered = if self.fallback_font.has_glyph(ch) {
+                    ch
+                } else {
+                    '?'
+                };
+                self.fallback_font
+                    .metrics(rendered, size_px)
+                    .advance_width
+                    .ceil()
+                    .max(1.0) as usize
+            })
+            .sum()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_ui_text_centered_y(
+        &mut self,
+        pixels: &mut [u32],
+        pixel_width: usize,
+        pixel_height: usize,
+        x: usize,
+        box_y: usize,
+        box_height: usize,
+        max_width: usize,
+        text: &str,
+        size_px: f32,
+        color: u32,
+    ) -> usize {
+        let line_metrics = self
+            .fallback_font
+            .horizontal_line_metrics(size_px)
+            .expect("the bundled Nerd Font should include horizontal line metrics");
+        let line_h = line_metrics.new_line_size.ceil().max(1.0) as usize;
+        let top = box_y + box_height.saturating_sub(line_h) / 2;
+        let baseline = line_metrics.ascent;
+        let mut cursor_x = x;
+        let limit_x = x.saturating_add(max_width);
+
+        for ch in text.chars() {
+            let rendered = if self.fallback_font.has_glyph(ch) {
+                ch
+            } else {
+                '?'
+            };
+            let advance = self
+                .fallback_font
+                .metrics(rendered, size_px)
+                .advance_width
+                .ceil()
+                .max(1.0) as usize;
+            if cursor_x + advance > limit_x {
+                break;
+            }
+            let glyph = self.ui_glyph(ch, size_px);
+            let mut canvas = Canvas {
+                pixels,
+                width: pixel_width,
+                height: pixel_height,
+            };
+            canvas.draw_glyph(
+                CellGeometry {
+                    left: cursor_x,
+                    top,
+                    width: advance,
+                    height: line_h,
+                    baseline,
+                },
+                color,
+                1.0,
+                glyph,
+            );
+            cursor_x += advance;
+        }
+        cursor_x.saturating_sub(x)
     }
 
     fn terminal_glyph(&mut self, ch: char) -> &Glyph {
@@ -435,6 +984,76 @@ impl Canvas<'_> {
         }
     }
 
+    fn fill_rect_alpha(
+        &mut self,
+        left: usize,
+        top: usize,
+        width: usize,
+        height: usize,
+        color: u32,
+        alpha: u8,
+    ) {
+        if width == 0 || height == 0 || alpha == 0 {
+            return;
+        }
+        for y in 0..height {
+            let py = top + y;
+            if py >= self.height {
+                continue;
+            }
+            for x in 0..width {
+                let px = left + x;
+                if px < self.width {
+                    let index = py * self.width + px;
+                    self.pixels[index] = blend(color, self.pixels[index], alpha);
+                }
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn stroke_rounded_rect_xywh(
+        &mut self,
+        left: usize,
+        top: usize,
+        width: usize,
+        height: usize,
+        color: u32,
+        alpha: u8,
+        radius: u32,
+    ) {
+        if width < 2 || height < 2 || alpha == 0 {
+            return;
+        }
+        let r_f = (radius as usize).min(width / 2).min(height / 2) as f32;
+        let w_f = width as f32;
+        let h_f = height as f32;
+        for y in 0..height {
+            for x in 0..width {
+                if x > 1 && x + 2 < width && y > 1 && y + 2 < height {
+                    let r_int = r_f.ceil() as usize + 1;
+                    if (x >= r_int && x + r_int < width) || (y >= r_int && y + r_int < height) {
+                        continue;
+                    }
+                }
+                let px = left + x;
+                let py = top + y;
+                if px >= self.width || py >= self.height {
+                    continue;
+                }
+                let sdf = sd_rounded_box(x as f32 + 0.5, y as f32 + 0.5, w_f, h_f, r_f);
+                let cov = (1.0 - (sdf + 0.5).abs()).clamp(0.0, 1.0);
+                if cov > 0.0 {
+                    let effective = (f32::from(alpha) * cov).round() as u8;
+                    if effective > 0 {
+                        let index = py * self.width + px;
+                        self.pixels[index] = blend(color, self.pixels[index], effective);
+                    }
+                }
+            }
+        }
+    }
+
     fn stroke_rounded_window_border(&mut self, radius: u32, border_color: u32) {
         if radius == 0 || self.width < 2 || self.height < 2 {
             return;
@@ -585,6 +1204,18 @@ impl Canvas<'_> {
     }
 }
 
+fn contrasting_fg(bg: u32) -> u32 {
+    let r = f32::from(((bg >> 16) & 0xff) as u8);
+    let g = f32::from(((bg >> 8) & 0xff) as u8);
+    let b = f32::from((bg & 0xff) as u8);
+    let luma = 0.299 * r + 0.587 * g + 0.114 * b;
+    if luma > 150.0 {
+        0x16161e
+    } else {
+        0xf8f8f2
+    }
+}
+
 fn sd_rounded_box(px: f32, py: f32, width: f32, height: f32, radius: f32) -> f32 {
     let half_w = width * 0.5;
     let half_h = height * 0.5;
@@ -721,5 +1352,42 @@ mod tests {
         };
         canvas2.apply_rounded_window_mask(0, true);
         assert!(pixels2.iter().all(|&p| p == BG));
+    }
+
+    #[test]
+    fn offscreen_render_handles_terminal_scrollbar_palette_and_small_windows() {
+        let mut renderer = Renderer::new();
+        let fonts = crate::settings::discover_fonts();
+        let settings = Settings::default();
+        let mut terminal = Terminal::new(40, 12);
+        for i in 0..30 {
+            terminal.feed(format!("line {i}\r\n").as_bytes());
+        }
+        let chrome = WindowChrome::new(Instant::now());
+        let mut palette = CommandPalette::new();
+        palette.open();
+
+        for (w, h) in [(800_u32, 600_u32), (300_u32, 200_u32)] {
+            let mut pixels = vec![0_u32; (w * h) as usize];
+            let ctx = FrameContext {
+                terminal: &terminal,
+                size: PhysicalSize::new(w, h),
+                chrome: &chrome,
+                now: Instant::now(),
+                maximized: false,
+                corner_radius: settings.corner_radius,
+                settings: &settings,
+                fonts: &fonts,
+                palette: &palette,
+                scrollbar_active: true,
+            };
+            renderer.render_frame(&mut pixels, w as usize, h as usize, true, &ctx);
+
+            // Outer corners stay transparent even with the palette dim backdrop drawn.
+            assert_eq!(pixels[0], 0);
+            assert_eq!(pixels[(w - 1) as usize], 0);
+            assert_eq!(pixels[((h - 1) * w) as usize], 0);
+            assert_eq!(pixels[(w * h - 1) as usize], 0);
+        }
     }
 }

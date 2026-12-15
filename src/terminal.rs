@@ -141,7 +141,6 @@ impl Terminal {
         self.screen.set_scroll_offset(offset);
     }
 
-    #[allow(dead_code)]
     pub fn clear_scrollback(&mut self) {
         self.screen.clear_scrollback();
     }

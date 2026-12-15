@@ -1,3 +1,4 @@
+mod palette;
 mod pty;
 mod render;
 mod settings;
@@ -9,9 +10,10 @@ use std::error::Error;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use palette::{CommandPalette, PaletteOutcome, ScrollCommand};
 use pty::{PtySession, UserEvent};
-use render::Renderer;
-use settings::{discover_fonts, Settings};
+use render::{FrameContext, Renderer};
+use settings::{discover_fonts, FontOption, Settings};
 use surface::WindowSurface;
 use terminal::Terminal;
 use window_chrome::{
@@ -22,6 +24,7 @@ use winit::dpi::{PhysicalPosition, PhysicalSize, Size};
 use winit::event::{ElementState, Event, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ControlFlow, EventLoopBuilder};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
+use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
 use winit::window::{CursorIcon, Fullscreen, WindowBuilder};
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -38,11 +41,12 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut surface = WindowSurface::new(window.clone())?;
 
     let fonts = discover_fonts();
-    let settings = Settings::load(&fonts);
+    let mut settings = Settings::load(&fonts);
     let mut renderer = Renderer::new();
     renderer.apply_font_settings(&settings, &fonts);
 
     let mut chrome = WindowChrome::new(Instant::now());
+    let mut palette = CommandPalette::new();
     let proxy = event_loop.create_proxy();
     let initial_size = window.inner_size();
     let (cols, rows) = content_grid(initial_size, renderer.cell_size());
@@ -93,17 +97,19 @@ fn main() -> Result<(), Box<dyn Error>> {
                 }
                 WindowEvent::CursorMoved { position, .. } => {
                     let size = window.inner_size();
-                    if let Some(grab_offset) = scrollbar_drag {
-                        if let Some(sb) = current_scrollbar(size, &terminal, &settings) {
-                            let center_y =
-                                position.y - grab_offset + f64::from(sb.thumb_height) * 0.5;
-                            let offset =
-                                sb.offset_for_pointer_y(center_y, terminal.scrollback_len());
-                            terminal.set_scroll_offset(offset);
+                    if !palette.is_open() {
+                        if let Some(grab_offset) = scrollbar_drag {
+                            if let Some(sb) = current_scrollbar(size, &terminal, &settings) {
+                                let center_y =
+                                    position.y - grab_offset + f64::from(sb.thumb_height) * 0.5;
+                                let offset =
+                                    sb.offset_for_pointer_y(center_y, terminal.scrollback_len());
+                                terminal.set_scroll_offset(offset);
+                            }
+                            window.set_cursor_icon(CursorIcon::Default);
+                            window.request_redraw();
+                            return;
                         }
-                        window.set_cursor_icon(CursorIcon::Default);
-                        window.request_redraw();
-                        return;
                     }
 
                     chrome.update_manual_resize(position, &window);
@@ -111,6 +117,19 @@ fn main() -> Result<(), Box<dyn Error>> {
                     chrome.cursor_moved(position, size, now);
                     let modes = terminal.mouse_modes();
                     let target_hit = chrome.hit_target(size, now, modes.enabled());
+
+                    if palette.is_open() {
+                        scrollbar_hovered = false;
+                        palette.handle_pointer_move(position, size, &settings, &fonts);
+                        window.set_cursor_icon(if target_hit == HitTarget::Content {
+                            CursorIcon::Default
+                        } else {
+                            chrome.cursor_icon(size, now, false)
+                        });
+                        window.request_redraw();
+                        return;
+                    }
+
                     scrollbar_hovered = target_hit == HitTarget::Content
                         && current_scrollbar(size, &terminal, &settings)
                             .is_some_and(|sb| sb.contains_track(position));
@@ -187,6 +206,26 @@ fn main() -> Result<(), Box<dyn Error>> {
                                 return;
                             }
                             HitTarget::Content => {
+                                if palette.is_open() {
+                                    if let Some(position) = chrome.pointer() {
+                                        let outcome = palette.handle_click(
+                                            position,
+                                            size,
+                                            &mut settings,
+                                            &fonts,
+                                        );
+                                        apply_palette_outcome(
+                                            outcome,
+                                            &settings,
+                                            &fonts,
+                                            &mut renderer,
+                                            &mut terminal,
+                                            &mut session,
+                                            &window,
+                                        );
+                                    }
+                                    return;
+                                }
                                 if let (Some(position), Some(sb)) = (
                                     chrome.pointer(),
                                     current_scrollbar(size, &terminal, &settings),
@@ -221,6 +260,10 @@ fn main() -> Result<(), Box<dyn Error>> {
                         }
                     }
 
+                    if palette.is_open() {
+                        return;
+                    }
+
                     if target_hit == HitTarget::Content && scrollbar_drag.is_none() {
                         if let Some(code) = mouse_button_code(button) {
                             mouse_buttons.update(button, state);
@@ -244,6 +287,21 @@ fn main() -> Result<(), Box<dyn Error>> {
                     }
                 }
                 WindowEvent::MouseWheel { delta, .. } => {
+                    if palette.is_open() {
+                        let delta_lines = match delta {
+                            MouseScrollDelta::LineDelta(_, y) if y > 0.0 => y.ceil() as isize,
+                            MouseScrollDelta::LineDelta(_, y) if y < 0.0 => y.floor() as isize,
+                            MouseScrollDelta::PixelDelta(position) if position.y > 0.0 => 1,
+                            MouseScrollDelta::PixelDelta(position) if position.y < 0.0 => -1,
+                            _ => 0,
+                        };
+                        if palette.handle_wheel(delta_lines, window.inner_size(), &settings, &fonts)
+                        {
+                            window.request_redraw();
+                        }
+                        return;
+                    }
+
                     let modes = terminal.mouse_modes();
                     if modes.enabled() {
                         if let Some(position) = chrome.pointer() {
@@ -305,11 +363,71 @@ fn main() -> Result<(), Box<dyn Error>> {
                 WindowEvent::KeyboardInput { event, .. }
                     if event.state == ElementState::Pressed =>
                 {
+                    let key_no_mod = event.key_without_modifiers();
                     if is_fullscreen_shortcut(&event.logical_key, modifiers) {
                         if window.fullscreen().is_some() {
                             window.set_fullscreen(None);
                         } else {
                             window.set_fullscreen(Some(Fullscreen::Borderless(None)));
+                        }
+                    } else if is_command_palette_shortcut(
+                        &event.logical_key,
+                        &key_no_mod,
+                        modifiers,
+                    ) {
+                        scrollbar_drag = None;
+                        scrollbar_hovered = false;
+                        let outcome = palette.toggle(&mut settings);
+                        apply_palette_outcome(
+                            outcome,
+                            &settings,
+                            &fonts,
+                            &mut renderer,
+                            &mut terminal,
+                            &mut session,
+                            &window,
+                        );
+                    } else if palette.is_open() {
+                        let outcome = palette.handle_key(
+                            &event.logical_key,
+                            event.text.as_deref(),
+                            modifiers,
+                            &mut settings,
+                            &fonts,
+                        );
+                        apply_palette_outcome(
+                            outcome,
+                            &settings,
+                            &fonts,
+                            &mut renderer,
+                            &mut terminal,
+                            &mut session,
+                            &window,
+                        );
+                    } else if let Some(zoom) =
+                        font_zoom_shortcut(&event.logical_key, &key_no_mod, modifiers)
+                    {
+                        let prev = settings.font_size;
+                        if zoom == 0 {
+                            settings.reset_font_size();
+                        } else {
+                            settings.step_font_size(zoom);
+                        }
+                        if settings.font_size != prev {
+                            apply_palette_outcome(
+                                PaletteOutcome {
+                                    settings_changed: true,
+                                    save_settings: true,
+                                    scroll_command: None,
+                                    needs_redraw: true,
+                                },
+                                &settings,
+                                &fonts,
+                                &mut renderer,
+                                &mut terminal,
+                                &mut session,
+                                &window,
+                            );
                         }
                     } else if let Some(action) = (!terminal.in_alt_screen())
                         .then(|| scroll_shortcut_action(&event.logical_key, modifiers))
@@ -341,18 +459,20 @@ fn main() -> Result<(), Box<dyn Error>> {
                     } else {
                         settings.corner_radius
                     };
-                    if let Err(error) = renderer.draw(
-                        &mut surface,
-                        &terminal,
-                        window.inner_size(),
-                        &chrome,
-                        Instant::now(),
-                        window.is_maximized(),
+                    let ctx = FrameContext {
+                        terminal: &terminal,
+                        size: window.inner_size(),
+                        chrome: &chrome,
+                        now: Instant::now(),
+                        maximized: window.is_maximized(),
                         corner_radius,
-                        settings.theme(),
-                        settings.show_scrollbar,
-                        scrollbar_hovered || scrollbar_drag.is_some(),
-                    ) {
+                        settings: &settings,
+                        fonts: &fonts,
+                        palette: &palette,
+                        scrollbar_active: !palette.is_open()
+                            && (scrollbar_hovered || scrollbar_drag.is_some()),
+                    };
+                    if let Err(error) = renderer.draw(&mut surface, &ctx) {
                         eprintln!("Could not render terminal: {error}");
                         target.exit();
                     }
@@ -364,6 +484,83 @@ fn main() -> Result<(), Box<dyn Error>> {
     })?;
 
     Ok(())
+}
+
+fn apply_palette_outcome(
+    outcome: PaletteOutcome,
+    settings: &Settings,
+    fonts: &[FontOption],
+    renderer: &mut Renderer,
+    terminal: &mut Terminal,
+    session: &mut PtySession,
+    window: &winit::window::Window,
+) {
+    if outcome.settings_changed {
+        terminal.set_scrollback_limit(settings.scrollback_limit);
+        terminal.set_scroll_on_output(settings.scroll_on_output);
+        if renderer.apply_font_settings(settings, fonts) {
+            let size = window.inner_size();
+            if size.width > 0 && size.height > 0 {
+                let (cols, rows) = content_grid(size, renderer.cell_size());
+                terminal.resize(cols, rows);
+                if let Err(error) = session.resize(cols as u16, rows as u16, size) {
+                    eprintln!("Could not resize PTY: {error}");
+                }
+            }
+        }
+        if outcome.save_settings {
+            settings.save();
+        }
+    }
+    if let Some(cmd) = outcome.scroll_command {
+        match cmd {
+            ScrollCommand::ClearScrollback => terminal.clear_scrollback(),
+            ScrollCommand::ScrollToTop => terminal.scroll_to_top(),
+            ScrollCommand::ScrollToBottom => terminal.scroll_to_bottom(),
+        }
+    }
+    if outcome.needs_redraw || outcome.settings_changed || outcome.scroll_command.is_some() {
+        window.request_redraw();
+    }
+}
+
+fn is_command_palette_shortcut(
+    logical_key: &Key,
+    key_without_modifiers: &Key,
+    modifiers: ModifiersState,
+) -> bool {
+    if !modifiers.control_key()
+        || !modifiers.shift_key()
+        || modifiers.alt_key()
+        || modifiers.super_key()
+    {
+        return false;
+    }
+    let matches_p = |key: &Key| matches!(key, Key::Character(value) if value.eq_ignore_ascii_case("p") || value == "\x10");
+    matches_p(logical_key) || matches_p(key_without_modifiers)
+}
+
+fn font_zoom_shortcut(
+    logical_key: &Key,
+    key_without_modifiers: &Key,
+    modifiers: ModifiersState,
+) -> Option<i32> {
+    if !modifiers.control_key() || modifiers.alt_key() || modifiers.super_key() {
+        return None;
+    }
+    let is_char = |ch: &str| {
+        matches!(logical_key, Key::Character(v) if v == ch)
+            || matches!(key_without_modifiers, Key::Character(v) if v == ch)
+    };
+    if is_char("=") || is_char("+") {
+        Some(2)
+    } else if is_char("-") || is_char("_") {
+        Some(-2)
+    } else if is_char("0") && !modifiers.shift_key() {
+        Some(0)
+    } else {
+        None
+    }
 }
 
 fn current_scrollbar(
@@ -599,6 +796,36 @@ mod tests {
         assert!(!is_fullscreen_shortcut(
             &Key::Character("f".into()),
             ModifiersState::CONTROL | ModifiersState::SHIFT
+        ));
+    }
+
+    #[test]
+    fn command_palette_shortcut_matches_ctrl_shift_p_only() {
+        let ctrl_shift = ModifiersState::CONTROL | ModifiersState::SHIFT;
+        assert!(is_command_palette_shortcut(
+            &Key::Character("P".into()),
+            &Key::Character("p".into()),
+            ctrl_shift
+        ));
+        assert!(is_command_palette_shortcut(
+            &Key::Character("p".into()),
+            &Key::Character("p".into()),
+            ctrl_shift
+        ));
+        assert!(is_command_palette_shortcut(
+            &Key::Character("\x10".into()),
+            &Key::Character("p".into()),
+            ctrl_shift
+        ));
+        assert!(!is_command_palette_shortcut(
+            &Key::Character("p".into()),
+            &Key::Character("p".into()),
+            ModifiersState::CONTROL
+        ));
+        assert!(!is_command_palette_shortcut(
+            &Key::Character("P".into()),
+            &Key::Character("p".into()),
+            ctrl_shift | ModifiersState::SUPER
         ));
     }
 

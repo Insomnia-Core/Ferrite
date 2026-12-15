@@ -4,11 +4,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 pub const BUNDLED_FONT_NAME: &str = "FiraCode Nerd Font Mono";
-#[allow(dead_code)]
 pub const CORNER_RADIUS_PRESETS: &[u32] = &[0, 8, 12, 16, 20];
-#[allow(dead_code)]
 pub const LINE_HEIGHT_PRESETS: &[u32] = &[100, 110, 120, 130, 140, 150];
-#[allow(dead_code)]
 pub const SCROLLBACK_PRESETS: &[usize] = &[0, 500, 1000, 5000, 10000, 25000, 50000];
 pub const MIN_FONT_SIZE: u32 = 10;
 pub const MAX_FONT_SIZE: u32 = 36;
@@ -265,7 +262,6 @@ impl Default for Settings {
     }
 }
 
-#[allow(dead_code)]
 impl Settings {
     pub fn theme(&self) -> &'static Theme {
         &THEMES[self.theme_index.min(THEMES.len() - 1)]
@@ -432,7 +428,6 @@ impl Settings {
     }
 }
 
-#[allow(dead_code)]
 fn step_preset<T: Copy + Ord>(presets: &[T], current: T, delta: isize) -> T {
     if presets.is_empty() {
         return current;

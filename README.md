@@ -6,20 +6,30 @@ Termite is a small Rust-based graphical terminal emulator.
 
 - Opens the shell from `$SHELL` (or `/bin/sh`) inside a pseudo-terminal.
 - Accepts text, common control keys, and arrow/navigation keys.
-- Renders ANSI/VT-style text with bundled FiraCode Nerd Font Mono at 20 px,
-  including Powerline and Nerd Font icons.
-- Resizes the terminal grid and PTY when the window is resized.
-- Uses a borderless window with invisible edge resize handles and a reserved
-  top drag strip. The top-right controls fade in on hover.
+- Renders ANSI/VT-style text with bundled FiraCode Nerd Font Mono (default
+  20 px) or discovered system monospace fonts, with Powerline and Nerd Font
+  fallback glyphs.
+- Resizes the terminal grid and PTY when the window is resized or font size
+  changes.
+- Uses a borderless window with true anti-aliased transparent rounded corners
+  (flat when maximized or fullscreen), invisible edge resize handles, and a
+  reserved top drag strip. The top-right controls fade in on hover.
+- Supports scrollable terminal history with an interactive scrollbar, mouse
+  wheel scrolling, `Shift+PageUp`/`Shift+PageDown`/`Shift+Home`/`Shift+End`,
+  and alternate screen buffers (`?47`/`?1047`/`?1049`).
+- Provides a `Ctrl+Shift+P` Command Palette exposing Theme (9 built-in themes
+  and corner radius), Font (family, size, line height), and Scrolling
+  (scrollback limit, wheel speed, scroll-on-output/input, scrollbar visibility,
+  clear/jump actions) settings, persisted to `$XDG_CONFIG_HOME/termite/config`
+  or `~/.config/termite/config`.
+- Supports quick font zoom with `Ctrl+=` / `Ctrl+-` / `Ctrl+0`.
 - Supports basic xterm mouse reporting (1000/1002/1003 with SGR 1006).
 
 Double-click the top strip to maximize/restore. Press `Super+Shift+F` to toggle
-native borderless fullscreen. Window transparency stays disabled because the
-software surface is opaque.
+native borderless fullscreen.
 
-This is an early MVP, not a complete xterm-compatible terminal. It does not yet
-provide scrollback, text selection, alternate screen buffers, or full Unicode
-font shaping.
+This is a lightweight terminal emulator and does not yet provide text selection
+or full Unicode font shaping.
 
 The bundled FiraCode Nerd Font is distributed under the SIL Open Font License
 1.1; see `assets/FiraCode-OFL.txt`.
