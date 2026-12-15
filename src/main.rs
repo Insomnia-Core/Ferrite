@@ -25,6 +25,8 @@ use winit::event::{ElementState, Event, MouseButton, MouseScrollDelta, WindowEve
 use winit::event_loop::{ControlFlow, EventLoopBuilder};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
+#[cfg(target_os = "linux")]
+use winit::platform::{wayland::WindowBuilderExtWayland, x11::WindowBuilderExtX11};
 use winit::window::{CursorIcon, Fullscreen, Icon, WindowBuilder};
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -33,18 +35,22 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build()?;
     let app_icon = Icon::from_rgba(include_bytes!("../assets/app-icon.rgba").to_vec(), 256, 256)?;
-    let window = Arc::new(
-        WindowBuilder::new()
-            .with_title("Ferrite")
-            .with_window_icon(Some(app_icon))
-            .with_decorations(false)
-            .with_transparent(TRANSPARENT)
-            .with_inner_size(Size::Physical(PhysicalSize::new(
-                settings.window_width,
-                settings.window_height,
-            )))
-            .build(&event_loop)?,
-    );
+    let mut window_builder = WindowBuilder::new()
+        .with_title("Ferrite")
+        .with_window_icon(Some(app_icon))
+        .with_decorations(false)
+        .with_transparent(TRANSPARENT)
+        .with_inner_size(Size::Physical(PhysicalSize::new(
+            settings.window_width,
+            settings.window_height,
+        )));
+    #[cfg(target_os = "linux")]
+    {
+        // Wayland associates running windows with their desktop entry by app ID.
+        window_builder = WindowBuilderExtWayland::with_name(window_builder, "ferrite", "Ferrite");
+        window_builder = WindowBuilderExtX11::with_name(window_builder, "Ferrite", "ferrite");
+    }
+    let window = Arc::new(window_builder.build(&event_loop)?);
 
     let mut surface = WindowSurface::new(window.clone())?;
 

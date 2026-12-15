@@ -45,3 +45,11 @@ cargo run
 
 The default shell can be set in settings / the Command Palette, falling back
 to `$SHELL` or `/bin/sh`.
+
+To install a per-user desktop entry and icon (needed for app-icon matching on
+Wayland/KDE), build the release binary and run:
+
+```sh
+cargo build --release
+./scripts/install-user-desktop.sh
+```

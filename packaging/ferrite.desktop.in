@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Ferrite
+Comment=Graphical terminal emulator
+Exec=@FERRITE_EXEC@
+Icon=ferrite
+Terminal=false
+Categories=System;TerminalEmulator;
+Keywords=terminal;console;shell;
+StartupNotify=true
+StartupWMClass=Ferrite
