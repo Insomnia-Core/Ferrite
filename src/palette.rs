@@ -23,17 +23,9 @@ impl BackdropTransition {
         if time >= 1.0 {
             return to;
         }
-        // Bounce off the target, then settle with successively smaller rebounds.
-        let (shift, floor) = if time < 1.0 / 2.75 {
-            (0.0, 0.0)
-        } else if time < 2.0 / 2.75 {
-            (1.5 / 2.75, 0.75)
-        } else if time < 2.5 / 2.75 {
-            (2.25 / 2.75, 0.9375)
-        } else {
-            (2.625 / 2.75, 0.984375)
-        };
-        let progress = (7.5625 * (time - shift).powi(2) + floor).min(1.0);
+        // Normalize the exponential ease-out to reach the target at the deadline.
+        let decay = -6.0_f32;
+        let progress = (decay * time).exp_m1() / decay.exp_m1();
         self.from + (to - self.from) * progress
     }
 }
@@ -1710,24 +1702,27 @@ mod tests {
     }
 
     #[test]
-    fn palette_backdrop_bounces_and_reverses_without_jumping() {
+    fn palette_backdrop_eases_without_bouncing_and_reverses_without_jumping() {
         let mut palette = CommandPalette::with_shells(Vec::new());
         let start = Instant::now();
         palette.set_open(true, start);
 
         assert_eq!(palette.backdrop_amount(start), 0.0);
-        let first_peak = start + Duration::from_millis(116);
-        let rebound = start + Duration::from_millis(175);
-        let amount = palette.backdrop_amount(rebound);
-        assert!(amount > 0.0 && amount < palette.backdrop_amount(first_peak));
+        let early = palette.backdrop_amount(start + Duration::from_millis(80));
+        let reverse = start + Duration::from_millis(160);
+        let amount = palette.backdrop_amount(reverse);
+        assert!(early > 0.0 && early < amount && amount < 1.0);
+        assert!(early > amount - early);
         assert_eq!(palette.backdrop_amount(start + BACKDROP_DURATION), 1.0);
 
-        palette.set_open(false, rebound);
-        assert_eq!(palette.backdrop_amount(rebound), amount);
-        assert!(palette.is_backdrop_animating(rebound));
-        assert!(palette.backdrop_amount(rebound + Duration::from_millis(80)) < amount);
-        assert_eq!(palette.backdrop_amount(rebound + BACKDROP_DURATION), 0.0);
-        assert!(!palette.is_backdrop_animating(rebound + BACKDROP_DURATION));
+        palette.set_open(false, reverse);
+        assert_eq!(palette.backdrop_amount(reverse), amount);
+        assert!(palette.is_backdrop_animating(reverse));
+        let closing_early = palette.backdrop_amount(reverse + Duration::from_millis(80));
+        let closing_late = palette.backdrop_amount(reverse + Duration::from_millis(160));
+        assert!(closing_late > 0.0 && closing_late < closing_early && closing_early < amount);
+        assert_eq!(palette.backdrop_amount(reverse + BACKDROP_DURATION), 0.0);
+        assert!(!palette.is_backdrop_animating(reverse + BACKDROP_DURATION));
     }
 
     #[test]
