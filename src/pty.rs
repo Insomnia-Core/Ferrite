@@ -7,6 +7,7 @@ use winit::event_loop::EventLoopProxy;
 
 pub enum UserEvent {
     Output(Vec<u8>),
+    Exited,
 }
 
 pub struct PtySession {
@@ -57,6 +58,7 @@ impl PtySession {
                         Err(_) => break,
                     }
                 }
+                let _ = proxy.send_event(UserEvent::Exited);
             })?;
 
         let writer = pair.master.take_writer()?;
@@ -91,5 +93,6 @@ impl PtySession {
 impl Drop for PtySession {
     fn drop(&mut self) {
         let _ = self.child.kill();
+        let _ = self.child.wait();
     }
 }

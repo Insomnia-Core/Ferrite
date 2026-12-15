@@ -44,6 +44,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                 terminal.feed(&bytes);
                 window.request_redraw();
             }
+            Event::UserEvent(UserEvent::Exited) => target.exit(),
             Event::WindowEvent { window_id, event } if window_id == window.id() => match event {
                 WindowEvent::CloseRequested => target.exit(),
                 WindowEvent::Resized(size) => {
