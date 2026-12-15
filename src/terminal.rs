@@ -1,6 +1,10 @@
+use std::collections::VecDeque;
+
 use vte::{Params, Parser, Perform};
 
 use crate::settings::Theme;
+
+const DEFAULT_SCROLLBACK_LIMIT: usize = 5000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TermColor {
@@ -103,17 +107,82 @@ impl Terminal {
         self.screen.rows
     }
 
+    #[cfg(test)]
     pub fn cursor(&self) -> (usize, usize) {
         (self.screen.cursor_x, self.screen.cursor_y)
     }
 
+    #[cfg(test)]
     pub fn cell(&self, col: usize, row: usize) -> Cell {
         self.screen.cells[row * self.screen.cols + col]
+    }
+
+    pub fn visible_cell(&self, col: usize, row: usize) -> Cell {
+        self.screen.visible_cell(col, row)
+    }
+
+    pub fn visible_cursor(&self) -> Option<(usize, usize)> {
+        self.screen.visible_cursor()
+    }
+
+    pub fn scroll_lines(&mut self, delta: isize) {
+        self.screen.scroll_lines(delta);
+    }
+
+    pub fn scroll_to_top(&mut self) {
+        self.screen.scroll_to_top();
+    }
+
+    pub fn scroll_to_bottom(&mut self) {
+        self.screen.scroll_offset = 0;
+    }
+
+    pub fn set_scroll_offset(&mut self, offset: usize) {
+        self.screen.set_scroll_offset(offset);
+    }
+
+    #[allow(dead_code)]
+    pub fn clear_scrollback(&mut self) {
+        self.screen.clear_scrollback();
+    }
+
+    pub fn scroll_offset(&self) -> usize {
+        self.screen.scroll_offset
+    }
+
+    pub fn scrollback_len(&self) -> usize {
+        self.screen.scrollback.len()
+    }
+
+    pub fn is_scrolled(&self) -> bool {
+        self.screen.scroll_offset > 0
+    }
+
+    pub fn in_alt_screen(&self) -> bool {
+        self.screen.alt_screen.is_some()
+    }
+
+    pub fn set_scrollback_limit(&mut self, limit: usize) {
+        self.screen.set_scrollback_limit(limit);
+    }
+
+    pub fn set_scroll_on_output(&mut self, enabled: bool) {
+        self.screen.scroll_on_output = enabled;
     }
 
     pub fn mouse_modes(&self) -> MouseModes {
         self.screen.mouse_modes
     }
+}
+
+struct SavedScreen {
+    cells: Vec<Cell>,
+    cols: usize,
+    rows: usize,
+    cursor_x: usize,
+    cursor_y: usize,
+    saved_cursor: (usize, usize),
+    wrap_pending: bool,
 }
 
 struct Screen {
@@ -128,6 +197,11 @@ struct Screen {
     background: TermColor,
     bold: bool,
     mouse_modes: MouseModes,
+    scrollback: VecDeque<Vec<Cell>>,
+    scrollback_limit: usize,
+    scroll_offset: usize,
+    scroll_on_output: bool,
+    alt_screen: Option<SavedScreen>,
 }
 
 impl Screen {
@@ -146,7 +220,133 @@ impl Screen {
             background: TermColor::DefaultBg,
             bold: false,
             mouse_modes: MouseModes::default(),
+            scrollback: VecDeque::new(),
+            scrollback_limit: DEFAULT_SCROLLBACK_LIMIT,
+            scroll_offset: 0,
+            scroll_on_output: false,
+            alt_screen: None,
         }
+    }
+
+    fn visible_cell(&self, col: usize, row: usize) -> Cell {
+        if self.alt_screen.is_some() || self.scroll_offset == 0 {
+            return self.cells[row * self.cols + col];
+        }
+        let clamped_offset = self.scroll_offset.min(self.scrollback.len());
+        let start = self.scrollback.len() - clamped_offset;
+        let virtual_row = start + row;
+        if virtual_row < self.scrollback.len() {
+            self.scrollback[virtual_row]
+                .get(col)
+                .copied()
+                .unwrap_or_default()
+        } else {
+            let live_row = virtual_row - self.scrollback.len();
+            self.cells[live_row * self.cols + col]
+        }
+    }
+
+    fn visible_cursor(&self) -> Option<(usize, usize)> {
+        let offset = if self.alt_screen.is_some() {
+            0
+        } else {
+            self.scroll_offset
+        };
+        let y = self.cursor_y + offset;
+        if y < self.rows {
+            Some((self.cursor_x, y))
+        } else {
+            None
+        }
+    }
+
+    fn scroll_lines(&mut self, delta: isize) {
+        if self.alt_screen.is_some() {
+            return;
+        }
+        if delta > 0 {
+            self.scroll_offset = self
+                .scroll_offset
+                .saturating_add(delta as usize)
+                .min(self.scrollback.len());
+        } else if delta < 0 {
+            self.scroll_offset = self.scroll_offset.saturating_sub(delta.unsigned_abs());
+        }
+    }
+
+    fn scroll_to_top(&mut self) {
+        if self.alt_screen.is_none() {
+            self.scroll_offset = self.scrollback.len();
+        }
+    }
+
+    fn set_scroll_offset(&mut self, offset: usize) {
+        if self.alt_screen.is_none() {
+            self.scroll_offset = offset.min(self.scrollback.len());
+        }
+    }
+
+    fn clear_scrollback(&mut self) {
+        self.scrollback.clear();
+        self.scroll_offset = 0;
+    }
+
+    fn set_scrollback_limit(&mut self, limit: usize) {
+        self.scrollback_limit = limit;
+        while self.scrollback.len() > limit {
+            self.scrollback.pop_front();
+        }
+        self.scroll_offset = self.scroll_offset.min(self.scrollback.len());
+    }
+
+    fn push_scrollback_line(&mut self, line: Vec<Cell>) {
+        if self.scrollback_limit == 0 {
+            return;
+        }
+        self.scrollback.push_back(line);
+        while self.scrollback.len() > self.scrollback_limit {
+            self.scrollback.pop_front();
+        }
+    }
+
+    fn enter_alt_screen(&mut self) {
+        if self.alt_screen.is_some() {
+            return;
+        }
+        let saved_cells = std::mem::replace(
+            &mut self.cells,
+            vec![Cell::default(); self.cols * self.rows],
+        );
+        self.alt_screen = Some(SavedScreen {
+            cells: saved_cells,
+            cols: self.cols,
+            rows: self.rows,
+            cursor_x: self.cursor_x,
+            cursor_y: self.cursor_y,
+            saved_cursor: self.saved_cursor,
+            wrap_pending: self.wrap_pending,
+        });
+        self.cursor_x = 0;
+        self.cursor_y = 0;
+        self.wrap_pending = false;
+        self.scroll_offset = 0;
+    }
+
+    fn leave_alt_screen(&mut self) {
+        let Some(saved) = self.alt_screen.take() else {
+            return;
+        };
+        let target_cols = self.cols;
+        let target_rows = self.rows;
+        self.cols = saved.cols;
+        self.rows = saved.rows;
+        self.cells = saved.cells;
+        self.cursor_x = saved.cursor_x;
+        self.cursor_y = saved.cursor_y;
+        self.saved_cursor = saved.saved_cursor;
+        self.wrap_pending = saved.wrap_pending;
+        self.scroll_offset = 0;
+        self.resize(target_cols, target_rows);
     }
 
     fn resize(&mut self, cols: usize, rows: usize) {
@@ -156,11 +356,24 @@ impl Screen {
             return;
         }
 
+        let overflow = if self.alt_screen.is_none() && rows < self.rows && self.cursor_y >= rows {
+            (self.cursor_y + 1) - rows
+        } else {
+            0
+        };
+        if overflow > 0 {
+            for row in 0..overflow {
+                let start = row * self.cols;
+                let line = self.cells[start..start + self.cols].to_vec();
+                self.push_scrollback_line(line);
+            }
+        }
+
         let mut cells = vec![self.blank_cell(); cols * rows];
         let copy_cols = cols.min(self.cols);
-        let copy_rows = rows.min(self.rows);
+        let copy_rows = rows.min(self.rows.saturating_sub(overflow));
         for row in 0..copy_rows {
-            let old_start = row * self.cols;
+            let old_start = (row + overflow) * self.cols;
             let new_start = row * cols;
             cells[new_start..new_start + copy_cols]
                 .copy_from_slice(&self.cells[old_start..old_start + copy_cols]);
@@ -170,10 +383,11 @@ impl Screen {
         self.rows = rows;
         self.cells = cells;
         self.cursor_x = self.cursor_x.min(cols - 1);
-        self.cursor_y = self.cursor_y.min(rows - 1);
+        self.cursor_y = self.cursor_y.saturating_sub(overflow).min(rows - 1);
         self.saved_cursor.0 = self.saved_cursor.0.min(cols - 1);
         self.saved_cursor.1 = self.saved_cursor.1.min(rows - 1);
         self.wrap_pending = false;
+        self.scroll_offset = self.scroll_offset.min(self.scrollback.len());
     }
 
     fn blank_cell(&self) -> Cell {
@@ -210,6 +424,17 @@ impl Screen {
     }
 
     fn scroll_up(&mut self) {
+        if self.alt_screen.is_none() && self.scrollback_limit > 0 {
+            let top_row = self.cells[..self.cols].to_vec();
+            self.push_scrollback_line(top_row);
+            if self.scroll_offset > 0 {
+                if self.scroll_on_output {
+                    self.scroll_offset = 0;
+                } else {
+                    self.scroll_offset = (self.scroll_offset + 1).min(self.scrollback.len());
+                }
+            }
+        }
         if self.rows > 1 {
             self.cells.copy_within(self.cols.., 0);
         }
@@ -322,7 +547,8 @@ impl Screen {
         match mode {
             0 => self.clear_screen_range(cursor, self.cells.len()),
             1 => self.clear_screen_range(0, cursor + 1),
-            2 | 3 => self.clear_screen_range(0, self.cells.len()),
+            2 => self.clear_screen_range(0, self.cells.len()),
+            3 => self.clear_scrollback(),
             _ => {}
         }
     }
@@ -371,6 +597,13 @@ impl Perform for Screen {
             let enabled = action == 'h';
             for mode in &params {
                 match mode {
+                    47 | 1047 | 1049 => {
+                        if enabled {
+                            self.enter_alt_screen();
+                        } else {
+                            self.leave_alt_screen();
+                        }
+                    }
                     1000 => self.mouse_modes.button_press = enabled,
                     1002 => self.mouse_modes.button_motion = enabled,
                     1003 => self.mouse_modes.any_motion = enabled,
@@ -378,6 +611,7 @@ impl Perform for Screen {
                     _ => {}
                 }
             }
+            return;
         }
         match action {
             'A' => self.move_cursor(
@@ -438,6 +672,8 @@ impl Perform for Screen {
                 self.line_feed();
             }
             b'c' => {
+                self.alt_screen = None;
+                self.clear_scrollback();
                 self.cells.fill(Cell::default());
                 self.cursor_x = 0;
                 self.cursor_y = 0;
@@ -576,5 +812,64 @@ mod tests {
         terminal.feed(b"\x1b[?1000l");
         assert!(!terminal.mouse_modes().enabled());
         assert!(terminal.mouse_modes().sgr_encoding);
+    }
+
+    #[test]
+    fn captures_scrollback_and_supports_visible_scrolling() {
+        let mut terminal = Terminal::new(4, 2);
+        terminal.set_scrollback_limit(3);
+        terminal.feed(b"1111\r\n2222\r\n3333\r\n4444\r\n5555");
+
+        // Scrollback holds 3 lines: 1111, 2222, 3333. Live holds 4444, 5555.
+        assert_eq!(terminal.scrollback_len(), 3);
+        assert_eq!(terminal.visible_cell(0, 0).ch, '4');
+        assert_eq!(terminal.visible_cell(0, 1).ch, '5');
+        assert_eq!(terminal.visible_cursor(), Some((3, 1)));
+
+        terminal.scroll_lines(2);
+        assert_eq!(terminal.scroll_offset(), 2);
+        assert_eq!(terminal.visible_cell(0, 0).ch, '2');
+        assert_eq!(terminal.visible_cell(0, 1).ch, '3');
+        assert_eq!(terminal.visible_cursor(), None);
+
+        // With scroll_on_output disabled, new output keeps the viewport anchored on line 2 & 3.
+        terminal.feed(b"\r\n6666");
+        assert_eq!(terminal.scrollback_len(), 3);
+        assert_eq!(terminal.scroll_offset(), 3);
+        assert_eq!(terminal.visible_cell(0, 0).ch, '2');
+        assert_eq!(terminal.visible_cell(0, 1).ch, '3');
+
+        // With scroll_on_output enabled, new output jumps back to bottom.
+        terminal.set_scroll_on_output(true);
+        terminal.feed(b"\r\n7777");
+        assert_eq!(terminal.scroll_offset(), 0);
+        assert_eq!(terminal.visible_cell(0, 0).ch, '6');
+        assert_eq!(terminal.visible_cell(0, 1).ch, '7');
+
+        // CSI 3 J clears scrollback.
+        terminal.scroll_to_top();
+        assert_eq!(terminal.scroll_offset(), 3);
+        terminal.feed(b"\x1b[3J");
+        assert_eq!(terminal.scrollback_len(), 0);
+        assert_eq!(terminal.scroll_offset(), 0);
+    }
+
+    #[test]
+    fn alt_screen_preserves_primary_screen_and_ignores_scrollback() {
+        let mut terminal = Terminal::new(4, 2);
+        terminal.feed(b"home\r\nline");
+        terminal.feed(b"\x1b[?1049h");
+        assert!(terminal.in_alt_screen());
+        assert_eq!(terminal.visible_cell(0, 0).ch, ' ');
+
+        terminal.feed(b"alt1\r\nalt2\r\nalt3");
+        assert_eq!(terminal.scrollback_len(), 0);
+        terminal.scroll_lines(1);
+        assert_eq!(terminal.scroll_offset(), 0);
+
+        terminal.feed(b"\x1b[?1049l");
+        assert!(!terminal.in_alt_screen());
+        assert_eq!(terminal.visible_cell(0, 0).ch, 'h');
+        assert_eq!(terminal.visible_cell(0, 1).ch, 'l');
     }
 }

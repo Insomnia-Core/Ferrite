@@ -326,6 +326,80 @@ impl WindowChrome {
     pub fn end_manual_resize(&mut self) {}
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScrollbarRect {
+    pub track_x: u32,
+    pub track_y: u32,
+    pub track_width: u32,
+    pub track_height: u32,
+    pub thumb_y: u32,
+    pub thumb_height: u32,
+}
+
+impl ScrollbarRect {
+    pub fn contains_track(self, position: PhysicalPosition<f64>) -> bool {
+        position.x >= f64::from(self.track_x.saturating_sub(3))
+            && position.x < f64::from(self.track_x + self.track_width + 2)
+            && position.y >= f64::from(self.track_y)
+            && position.y < f64::from(self.track_y + self.track_height)
+    }
+
+    pub fn contains_thumb(self, position: PhysicalPosition<f64>) -> bool {
+        self.contains_track(position)
+            && position.y >= f64::from(self.thumb_y)
+            && position.y < f64::from(self.thumb_y + self.thumb_height)
+    }
+
+    pub fn offset_for_pointer_y(self, y: f64, scrollback_len: usize) -> usize {
+        if scrollback_len == 0 {
+            return 0;
+        }
+        let scrollable_track = self.track_height.saturating_sub(self.thumb_height);
+        if scrollable_track == 0 {
+            return 0;
+        }
+        let centered_top = y - f64::from(self.thumb_height) * 0.5;
+        let fraction = ((centered_top - f64::from(self.track_y)) / f64::from(scrollable_track))
+            .clamp(0.0, 1.0);
+        ((1.0 - fraction) * scrollback_len as f64).round() as usize
+    }
+}
+
+pub fn scrollbar_rect(
+    size: PhysicalSize<u32>,
+    rows: usize,
+    scrollback_len: usize,
+    scroll_offset: usize,
+) -> Option<ScrollbarRect> {
+    if scrollback_len == 0 || size.width <= 24 || size.height <= CONTENT_TOP + CONTENT_PADDING + 28
+    {
+        return None;
+    }
+
+    let track_width = 6;
+    let track_x = size.width - (RESIZE_MARGIN as u32) - track_width - 2;
+    let track_y = CONTENT_TOP;
+    let track_height = size.height - CONTENT_TOP - CONTENT_PADDING;
+    let rows = rows.max(1);
+    let total_lines = scrollback_len + rows;
+    let thumb_height = ((rows as f64 / total_lines as f64) * f64::from(track_height))
+        .round()
+        .clamp(28.0, f64::from(track_height)) as u32;
+    let scrollable_track = track_height.saturating_sub(thumb_height);
+    let clamped_offset = scroll_offset.min(scrollback_len);
+    let fraction = 1.0 - (clamped_offset as f64 / scrollback_len as f64);
+    let thumb_y = track_y + (fraction * f64::from(scrollable_track)).round() as u32;
+
+    Some(ScrollbarRect {
+        track_x,
+        track_y,
+        track_width,
+        track_height,
+        thumb_y,
+        thumb_height,
+    })
+}
+
 pub fn content_grid(size: PhysicalSize<u32>, cell_size: (u32, u32)) -> (usize, usize) {
     let content_width = size.width.saturating_sub(CONTENT_PADDING * 2);
     let content_height = size.height.saturating_sub(CONTENT_TOP + CONTENT_PADDING);
@@ -519,5 +593,29 @@ mod tests {
             terminal_cell(PhysicalPosition::new(6.0, 35.0), (12, 24)),
             None
         );
+    }
+
+    #[test]
+    fn scrollbar_geometry_avoids_resize_margin_and_roundtrips_offsets() {
+        assert_eq!(scrollbar_rect(size(), 23, 0, 0), None);
+
+        let bottom = scrollbar_rect(size(), 23, 200, 0).expect("scrollbar should appear");
+        assert!(
+            f64::from(bottom.track_x + bottom.track_width)
+                <= f64::from(size().width) - RESIZE_MARGIN
+        );
+        assert_eq!(
+            bottom.thumb_y + bottom.thumb_height,
+            bottom.track_y + bottom.track_height
+        );
+
+        let top = scrollbar_rect(size(), 23, 200, 200).expect("scrollbar should appear");
+        assert_eq!(top.thumb_y, top.track_y);
+
+        let top_center_y = f64::from(top.thumb_y) + f64::from(top.thumb_height) * 0.5;
+        assert_eq!(top.offset_for_pointer_y(top_center_y, 200), 200);
+
+        let bottom_center_y = f64::from(bottom.thumb_y) + f64::from(bottom.thumb_height) * 0.5;
+        assert_eq!(bottom.offset_for_pointer_y(bottom_center_y, 200), 0);
     }
 }

@@ -15,13 +15,14 @@ use settings::{discover_fonts, Settings};
 use surface::WindowSurface;
 use terminal::Terminal;
 use window_chrome::{
-    content_grid, terminal_cell, ChromeButton, HitTarget, WindowChrome, TRANSPARENT,
+    content_grid, scrollbar_rect, terminal_cell, ChromeButton, HitTarget, ScrollbarRect,
+    WindowChrome, TRANSPARENT,
 };
 use winit::dpi::{PhysicalPosition, PhysicalSize, Size};
 use winit::event::{ElementState, Event, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ControlFlow, EventLoopBuilder};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
-use winit::window::{Fullscreen, WindowBuilder};
+use winit::window::{CursorIcon, Fullscreen, WindowBuilder};
 
 fn main() -> Result<(), Box<dyn Error>> {
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build()?;
@@ -46,9 +47,14 @@ fn main() -> Result<(), Box<dyn Error>> {
     let initial_size = window.inner_size();
     let (cols, rows) = content_grid(initial_size, renderer.cell_size());
     let mut terminal = Terminal::new(cols, rows);
+    terminal.set_scrollback_limit(settings.scrollback_limit);
+    terminal.set_scroll_on_output(settings.scroll_on_output);
     let mut session = PtySession::new(cols as u16, rows as u16, proxy)?;
     let mut modifiers = ModifiersState::empty();
     let mut mouse_buttons = MouseButtons::default();
+    let mut scroll_accumulator = 0.0_f64;
+    let mut scrollbar_drag: Option<f64> = None;
+    let mut scrollbar_hovered = false;
 
     window.request_redraw();
     event_loop.run(move |event, target| {
@@ -86,19 +92,37 @@ fn main() -> Result<(), Box<dyn Error>> {
                     }
                 }
                 WindowEvent::CursorMoved { position, .. } => {
-                    chrome.update_manual_resize(position, &window);
                     let size = window.inner_size();
+                    if let Some(grab_offset) = scrollbar_drag {
+                        if let Some(sb) = current_scrollbar(size, &terminal, &settings) {
+                            let center_y =
+                                position.y - grab_offset + f64::from(sb.thumb_height) * 0.5;
+                            let offset =
+                                sb.offset_for_pointer_y(center_y, terminal.scrollback_len());
+                            terminal.set_scroll_offset(offset);
+                        }
+                        window.set_cursor_icon(CursorIcon::Default);
+                        window.request_redraw();
+                        return;
+                    }
+
+                    chrome.update_manual_resize(position, &window);
                     let now = Instant::now();
                     chrome.cursor_moved(position, size, now);
-                    window.set_cursor_icon(chrome.cursor_icon(
-                        size,
-                        now,
-                        terminal.mouse_modes().enabled(),
-                    ));
+                    let modes = terminal.mouse_modes();
+                    let target_hit = chrome.hit_target(size, now, modes.enabled());
+                    scrollbar_hovered = target_hit == HitTarget::Content
+                        && current_scrollbar(size, &terminal, &settings)
+                            .is_some_and(|sb| sb.contains_track(position));
+                    window.set_cursor_icon(if scrollbar_hovered {
+                        CursorIcon::Default
+                    } else {
+                        chrome.cursor_icon(size, now, modes.enabled())
+                    });
                     window.request_redraw();
 
-                    let modes = terminal.mouse_modes();
-                    if chrome.hit_target(size, now, modes.enabled()) == HitTarget::Content
+                    if target_hit == HitTarget::Content
+                        && !scrollbar_hovered
                         && modes.reports_motion(mouse_buttons.any())
                     {
                         if let Some(bytes) = mouse_report(
@@ -118,8 +142,9 @@ fn main() -> Result<(), Box<dyn Error>> {
                     }
                 }
                 WindowEvent::CursorLeft { .. } => {
+                    scrollbar_hovered = false;
                     chrome.cursor_left(Instant::now());
-                    window.set_cursor_icon(winit::window::CursorIcon::Default);
+                    window.set_cursor_icon(CursorIcon::Default);
                     window.request_redraw();
                 }
                 WindowEvent::ModifiersChanged(new_modifiers) => {
@@ -161,11 +186,42 @@ fn main() -> Result<(), Box<dyn Error>> {
                                 }
                                 return;
                             }
-                            HitTarget::Content => {}
+                            HitTarget::Content => {
+                                if let (Some(position), Some(sb)) = (
+                                    chrome.pointer(),
+                                    current_scrollbar(size, &terminal, &settings),
+                                ) {
+                                    if sb.contains_track(position) {
+                                        if sb.contains_thumb(position) {
+                                            scrollbar_drag =
+                                                Some(position.y - f64::from(sb.thumb_y));
+                                        } else {
+                                            let offset = sb.offset_for_pointer_y(
+                                                position.y,
+                                                terminal.scrollback_len(),
+                                            );
+                                            terminal.set_scroll_offset(offset);
+                                            scrollbar_drag = Some(f64::from(sb.thumb_height) * 0.5);
+                                            window.request_redraw();
+                                        }
+                                        return;
+                                    }
+                                }
+                            }
                         }
                     }
 
-                    if target_hit == HitTarget::Content {
+                    if button == MouseButton::Left && state == ElementState::Released {
+                        let was_dragging_scrollbar = scrollbar_drag.is_some();
+                        scrollbar_drag = None;
+                        chrome.end_manual_resize();
+                        if was_dragging_scrollbar {
+                            window.request_redraw();
+                            return;
+                        }
+                    }
+
+                    if target_hit == HitTarget::Content && scrollbar_drag.is_none() {
                         if let Some(code) = mouse_button_code(button) {
                             mouse_buttons.update(button, state);
                             if let Some(position) = chrome.pointer() {
@@ -185,9 +241,6 @@ fn main() -> Result<(), Box<dyn Error>> {
                                 }
                             }
                         }
-                    }
-                    if button == MouseButton::Left && state == ElementState::Released {
-                        chrome.end_manual_resize();
                     }
                 }
                 WindowEvent::MouseWheel { delta, .. } => {
@@ -222,6 +275,31 @@ fn main() -> Result<(), Box<dyn Error>> {
                                 }
                             }
                         }
+                    } else if !terminal.in_alt_screen() {
+                        let (_, cell_height) = renderer.cell_size();
+                        let step = match delta {
+                            MouseScrollDelta::LineDelta(_, y) => {
+                                f64::from(y) * f64::from(settings.scroll_speed)
+                            }
+                            MouseScrollDelta::PixelDelta(position) => {
+                                (position.y / f64::from(cell_height.max(1)))
+                                    * (f64::from(settings.scroll_speed) / 3.0)
+                            }
+                        };
+                        if step != 0.0 {
+                            if scroll_accumulator != 0.0
+                                && scroll_accumulator.signum() != step.signum()
+                            {
+                                scroll_accumulator = 0.0;
+                            }
+                            scroll_accumulator += step;
+                            let lines = scroll_accumulator.trunc() as isize;
+                            if lines != 0 {
+                                scroll_accumulator -= lines as f64;
+                                terminal.scroll_lines(lines);
+                                window.request_redraw();
+                            }
+                        }
                     }
                 }
                 WindowEvent::KeyboardInput { event, .. }
@@ -233,9 +311,25 @@ fn main() -> Result<(), Box<dyn Error>> {
                         } else {
                             window.set_fullscreen(Some(Fullscreen::Borderless(None)));
                         }
+                    } else if let Some(action) = (!terminal.in_alt_screen())
+                        .then(|| scroll_shortcut_action(&event.logical_key, modifiers))
+                        .flatten()
+                    {
+                        let page = terminal.rows().saturating_sub(1).max(1) as isize;
+                        match action {
+                            ScrollAction::PageUp => terminal.scroll_lines(page),
+                            ScrollAction::PageDown => terminal.scroll_lines(-page),
+                            ScrollAction::Top => terminal.scroll_to_top(),
+                            ScrollAction::Bottom => terminal.scroll_to_bottom(),
+                        }
+                        window.request_redraw();
                     } else if let Some(bytes) =
                         key_bytes(&event.logical_key, event.text.as_deref(), modifiers)
                     {
+                        if settings.scroll_on_input && terminal.is_scrolled() {
+                            terminal.scroll_to_bottom();
+                            window.request_redraw();
+                        }
                         if let Err(error) = session.write(&bytes) {
                             eprintln!("Could not write to PTY: {error}");
                         }
@@ -256,6 +350,8 @@ fn main() -> Result<(), Box<dyn Error>> {
                         window.is_maximized(),
                         corner_radius,
                         settings.theme(),
+                        settings.show_scrollbar,
+                        scrollbar_hovered || scrollbar_drag.is_some(),
                     ) {
                         eprintln!("Could not render terminal: {error}");
                         target.exit();
@@ -268,6 +364,47 @@ fn main() -> Result<(), Box<dyn Error>> {
     })?;
 
     Ok(())
+}
+
+fn current_scrollbar(
+    size: PhysicalSize<u32>,
+    terminal: &Terminal,
+    settings: &Settings,
+) -> Option<ScrollbarRect> {
+    if !settings.show_scrollbar || terminal.in_alt_screen() {
+        return None;
+    }
+    scrollbar_rect(
+        size,
+        terminal.rows(),
+        terminal.scrollback_len(),
+        terminal.scroll_offset(),
+    )
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ScrollAction {
+    PageUp,
+    PageDown,
+    Top,
+    Bottom,
+}
+
+fn scroll_shortcut_action(key: &Key, modifiers: ModifiersState) -> Option<ScrollAction> {
+    if !modifiers.shift_key()
+        || modifiers.control_key()
+        || modifiers.alt_key()
+        || modifiers.super_key()
+    {
+        return None;
+    }
+    match key {
+        Key::Named(NamedKey::PageUp) => Some(ScrollAction::PageUp),
+        Key::Named(NamedKey::PageDown) => Some(ScrollAction::PageDown),
+        Key::Named(NamedKey::Home) => Some(ScrollAction::Top),
+        Key::Named(NamedKey::End) => Some(ScrollAction::Bottom),
+        _ => None,
+    }
 }
 
 fn is_fullscreen_shortcut(key: &Key, modifiers: ModifiersState) -> bool {
@@ -463,6 +600,37 @@ mod tests {
             &Key::Character("f".into()),
             ModifiersState::CONTROL | ModifiersState::SHIFT
         ));
+    }
+
+    #[test]
+    fn scroll_shortcuts_require_only_shift_modifier() {
+        assert_eq!(
+            scroll_shortcut_action(&Key::Named(NamedKey::PageUp), ModifiersState::SHIFT),
+            Some(ScrollAction::PageUp)
+        );
+        assert_eq!(
+            scroll_shortcut_action(&Key::Named(NamedKey::PageDown), ModifiersState::SHIFT),
+            Some(ScrollAction::PageDown)
+        );
+        assert_eq!(
+            scroll_shortcut_action(&Key::Named(NamedKey::Home), ModifiersState::SHIFT),
+            Some(ScrollAction::Top)
+        );
+        assert_eq!(
+            scroll_shortcut_action(&Key::Named(NamedKey::End), ModifiersState::SHIFT),
+            Some(ScrollAction::Bottom)
+        );
+        assert_eq!(
+            scroll_shortcut_action(&Key::Named(NamedKey::PageUp), ModifiersState::empty()),
+            None
+        );
+        assert_eq!(
+            scroll_shortcut_action(
+                &Key::Named(NamedKey::PageUp),
+                ModifiersState::SHIFT | ModifiersState::CONTROL
+            ),
+            None
+        );
     }
 
     #[test]

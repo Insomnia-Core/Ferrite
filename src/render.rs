@@ -10,7 +10,8 @@ use crate::settings::{FontOption, Settings, Theme, BUNDLED_FONT_NAME, DEFAULT_FO
 use crate::surface::WindowSurface;
 use crate::terminal::{Cell, Terminal};
 use crate::window_chrome::{
-    ChromeButton, WindowChrome, CONTENT_PADDING, CONTENT_TOP, CORNER_RADIUS, ROUNDED_CORNERS,
+    scrollbar_rect, ChromeButton, WindowChrome, CONTENT_PADDING, CONTENT_TOP, CORNER_RADIUS,
+    ROUNDED_CORNERS,
 };
 
 const UI_ICON_SIZE: f32 = 20.0;
@@ -124,6 +125,8 @@ impl Renderer {
         maximized: bool,
         corner_radius: u32,
         theme: &Theme,
+        show_scrollbar: bool,
+        scrollbar_active: bool,
     ) -> Result<(), Box<dyn Error>> {
         let width = size.width.max(1);
         let height = size.height.max(1);
@@ -134,12 +137,12 @@ impl Renderer {
                 let cell_width = self.cell_width;
                 let cell_height = self.cell_height;
                 let baseline = self.baseline;
-                let cursor = terminal.cursor();
+                let cursor = terminal.visible_cursor();
                 pixels.fill(opaque(theme.bg));
 
                 for row in 0..terminal.rows() {
                     for col in 0..terminal.cols() {
-                        let cell = terminal.cell(col, row);
+                        let cell = terminal.visible_cell(col, row);
                         let glyph = self.terminal_glyph(cell.ch);
                         let mut canvas = Canvas {
                             pixels,
@@ -155,9 +158,51 @@ impl Renderer {
                                 baseline,
                             },
                             cell,
-                            cursor == (col, row),
+                            cursor == Some((col, row)),
                             theme,
                             glyph,
+                        );
+                    }
+                }
+
+                if show_scrollbar && !terminal.in_alt_screen() {
+                    if let Some(sb) = scrollbar_rect(
+                        size,
+                        terminal.rows(),
+                        terminal.scrollback_len(),
+                        terminal.scroll_offset(),
+                    ) {
+                        let mut canvas = Canvas {
+                            pixels,
+                            width: pixel_width,
+                            height: pixel_height,
+                        };
+                        if scrollbar_active {
+                            canvas.fill_rounded_rect_xywh(
+                                sb.track_x as usize,
+                                sb.track_y as usize,
+                                sb.track_width as usize,
+                                sb.track_height as usize,
+                                theme.palette_surface,
+                                110,
+                                3,
+                            );
+                        }
+                        let (thumb_color, thumb_alpha) = if scrollbar_active {
+                            (theme.scrollbar_hover, 235)
+                        } else if terminal.is_scrolled() {
+                            (theme.scrollbar_hover, 200)
+                        } else {
+                            (theme.scrollbar, 155)
+                        };
+                        canvas.fill_rounded_rect_xywh(
+                            sb.track_x as usize,
+                            sb.thumb_y as usize,
+                            sb.track_width as usize,
+                            sb.thumb_height as usize,
+                            thumb_color,
+                            thumb_alpha,
+                            3,
                         );
                     }
                 }
@@ -334,10 +379,31 @@ impl Canvas<'_> {
         alpha: u8,
         radius: u32,
     ) {
-        let left = rect.x as usize;
-        let top = rect.y as usize;
-        let width = rect.width as usize;
-        let height = rect.height as usize;
+        self.fill_rounded_rect_xywh(
+            rect.x as usize,
+            rect.y as usize,
+            rect.width as usize,
+            rect.height as usize,
+            color,
+            alpha,
+            radius,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn fill_rounded_rect_xywh(
+        &mut self,
+        left: usize,
+        top: usize,
+        width: usize,
+        height: usize,
+        color: u32,
+        alpha: u8,
+        radius: u32,
+    ) {
+        if width == 0 || height == 0 || alpha == 0 {
+            return;
+        }
         let radius = (radius as usize).min(width / 2).min(height / 2);
         let radius_squared = (radius * radius) as isize;
         for y in 0..height {
