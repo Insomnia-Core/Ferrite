@@ -2,8 +2,8 @@ use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 
 use crate::settings::{
-    FontOption, Settings, DEFAULT_WINDOW_HEIGHT, DEFAULT_WINDOW_WIDTH, SCROLLBACK_PRESETS, THEMES,
-    WINDOW_SIZE_PRESETS,
+    FontOption, Settings, CONTENT_PADDING_PRESETS, DEFAULT_WINDOW_HEIGHT, DEFAULT_WINDOW_WIDTH,
+    SCROLLBACK_PRESETS, THEMES, WINDOW_SIZE_PRESETS,
 };
 use crate::window_chrome::CONTENT_TOP;
 
@@ -66,6 +66,9 @@ pub enum PaletteView {
         original_width: u32,
         original_height: u32,
     },
+    PaddingPicker {
+        original_padding: u32,
+    },
 }
 
 impl PaletteView {
@@ -75,7 +78,7 @@ impl PaletteView {
             Self::ThemePicker { .. } => "Theme >",
             Self::FontFamilyPicker { .. } => "Font >",
             Self::ScrollbackPicker { .. } => "Scrolling >",
-            Self::WindowSizePicker { .. } => "Window >",
+            Self::WindowSizePicker { .. } | Self::PaddingPicker { .. } => "Window >",
         }
     }
 
@@ -109,6 +112,7 @@ pub enum PaletteAction {
     UseCurrentWindowSize,
     ApplyDefaultWindowSize,
     ResetDefaultWindowSize,
+    DefaultPadding,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -150,6 +154,7 @@ enum EntryKind {
     FontOption(usize),
     ScrollbackOption(usize),
     WindowSizeOption(u32, u32),
+    PaddingOption(u32),
 }
 
 struct RootSpec {
@@ -297,6 +302,12 @@ const ROOT_SPECS: &[RootSpec] = &[
         category: PaletteCategory::Window,
         title: "Reset Default Window Size",
         keywords: "window reset default 800 600",
+    },
+    RootSpec {
+        action: PaletteAction::DefaultPadding,
+        category: PaletteCategory::Window,
+        title: "Default Padding",
+        keywords: "window default padding margin inset spacing px",
     },
 ];
 
@@ -862,6 +873,14 @@ impl CommandPalette {
                     false
                 }
             }
+            PaletteView::PaddingPicker { original_padding } => {
+                if settings.content_padding != *original_padding {
+                    settings.content_padding = *original_padding;
+                    true
+                } else {
+                    false
+                }
+            }
         }
     }
 
@@ -890,6 +909,14 @@ impl CommandPalette {
                     }
                 }
                 false
+            }
+            EntryKind::PaddingOption(padding) => {
+                if settings.content_padding != *padding {
+                    settings.content_padding = *padding;
+                    true
+                } else {
+                    false
+                }
             }
             EntryKind::ScrollbackOption(_)
             | EntryKind::WindowSizeOption(_, _)
@@ -974,6 +1001,10 @@ impl CommandPalette {
                     window_command = Some(WindowCommand::ResizeToDefault);
                 }
                 changed
+            }
+            PaletteAction::DefaultPadding => {
+                settings.step_content_padding(delta);
+                true
             }
             PaletteAction::IncreaseFontSize
             | PaletteAction::DecreaseFontSize
@@ -1239,6 +1270,23 @@ impl CommandPalette {
                     ..Default::default()
                 }
             }
+            EntryKind::Root(PaletteAction::DefaultPadding) => {
+                self.view = PaletteView::PaddingPicker {
+                    original_padding: settings.content_padding,
+                };
+                self.query.clear();
+                self.selected = CONTENT_PADDING_PRESETS
+                    .iter()
+                    .position(|&padding| padding == settings.content_padding)
+                    .unwrap_or(0);
+                self.list_scroll = 0;
+                self.ensure_selected_visible();
+                self.hovered_row = None;
+                PaletteOutcome {
+                    needs_redraw: true,
+                    ..Default::default()
+                }
+            }
             EntryKind::ThemeOption(idx) => {
                 settings.theme_index = idx;
                 self.view = PaletteView::Root;
@@ -1294,6 +1342,20 @@ impl CommandPalette {
                     settings_changed: true,
                     save_settings: true,
                     window_command: Some(WindowCommand::ResizeToDefault),
+                    needs_redraw: true,
+                    ..Default::default()
+                }
+            }
+            EntryKind::PaddingOption(padding) => {
+                settings.set_content_padding(padding);
+                self.view = PaletteView::Root;
+                self.query.clear();
+                self.selected = 0;
+                self.list_scroll = 0;
+                self.hovered_row = None;
+                PaletteOutcome {
+                    settings_changed: true,
+                    save_settings: true,
                     needs_redraw: true,
                     ..Default::default()
                 }
@@ -1436,6 +1498,36 @@ impl CommandPalette {
                     ))
                 })
                 .collect(),
+            PaletteView::PaddingPicker { .. } => CONTENT_PADDING_PRESETS
+                .iter()
+                .copied()
+                .filter_map(|padding| {
+                    let label = if padding == 0 {
+                        "0 px (None)".to_owned()
+                    } else {
+                        format!("{padding} px")
+                    };
+                    if !matches_query(&self.query, &[&label, "padding margin inset px"]) {
+                        return None;
+                    }
+                    let active = settings.content_padding == padding;
+                    Some((
+                        EntryKind::PaddingOption(padding),
+                        PaletteRow {
+                            category: PaletteCategory::Window,
+                            title: label,
+                            value: Some(if active {
+                                "Active".to_owned()
+                            } else {
+                                "Preview".to_owned()
+                            }),
+                            adjustable: false,
+                            active,
+                            swatches: None,
+                        },
+                    ))
+                })
+                .collect(),
         }
     }
 }
@@ -1485,6 +1577,7 @@ fn root_action_value(action: PaletteAction, settings: &Settings) -> (Option<Stri
             Some(format!("{DEFAULT_WINDOW_WIDTH} x {DEFAULT_WINDOW_HEIGHT}")),
             false,
         ),
+        PaletteAction::DefaultPadding => (Some(format!("{} px", settings.content_padding)), true),
     }
 }
 
@@ -2018,5 +2111,134 @@ mod tests {
             (settings.window_width, settings.window_height),
             (DEFAULT_WINDOW_WIDTH, DEFAULT_WINDOW_HEIGHT)
         );
+    }
+
+    #[test]
+    fn default_padding_adjusts_previews_reverts_and_commits() {
+        let mut palette = CommandPalette::new();
+        let mut settings = Settings::default();
+        let fonts = test_fonts();
+        palette.open();
+
+        palette.handle_key(
+            &Key::Named(NamedKey::Tab),
+            None,
+            ModifiersState::SHIFT,
+            &mut settings,
+            &fonts,
+        );
+        assert_eq!(palette.category(), PaletteCategory::Window);
+
+        let padding_idx = palette
+            .rows(&settings, &fonts)
+            .iter()
+            .position(|r| r.title == "Default Padding")
+            .expect("Default Padding should be listed in Window tab");
+        for _ in 0..padding_idx {
+            palette.handle_key(
+                &Key::Named(NamedKey::ArrowDown),
+                None,
+                ModifiersState::empty(),
+                &mut settings,
+                &fonts,
+            );
+        }
+
+        // Left/Right in Root adjusts content padding immediately and saves.
+        let step = palette.handle_key(
+            &Key::Named(NamedKey::ArrowRight),
+            None,
+            ModifiersState::empty(),
+            &mut settings,
+            &fonts,
+        );
+        assert!(step.settings_changed);
+        assert!(step.save_settings);
+        assert_eq!(settings.content_padding, 8);
+
+        // Enter opens PaddingPicker; moving down previews without saving.
+        palette.handle_key(
+            &Key::Named(NamedKey::Enter),
+            None,
+            ModifiersState::empty(),
+            &mut settings,
+            &fonts,
+        );
+        assert!(matches!(
+            palette.view(),
+            PaletteView::PaddingPicker {
+                original_padding: 8
+            }
+        ));
+        let preview = palette.handle_key(
+            &Key::Named(NamedKey::ArrowDown),
+            None,
+            ModifiersState::empty(),
+            &mut settings,
+            &fonts,
+        );
+        assert!(preview.settings_changed);
+        assert!(!preview.save_settings);
+        assert_eq!(settings.content_padding, 12);
+
+        // Escape reverts live preview back to 8.
+        let revert = palette.handle_key(
+            &Key::Named(NamedKey::Escape),
+            None,
+            ModifiersState::empty(),
+            &mut settings,
+            &fonts,
+        );
+        assert!(revert.settings_changed);
+        assert_eq!(settings.content_padding, 8);
+        assert!(palette.view().is_root());
+
+        // Re-select Default Padding, open PaddingPicker, move down twice to 16 px, and commit.
+        let padding_idx = palette
+            .rows(&settings, &fonts)
+            .iter()
+            .position(|r| r.title == "Default Padding")
+            .unwrap();
+        for _ in 0..padding_idx {
+            palette.handle_key(
+                &Key::Named(NamedKey::ArrowDown),
+                None,
+                ModifiersState::empty(),
+                &mut settings,
+                &fonts,
+            );
+        }
+        palette.handle_key(
+            &Key::Named(NamedKey::Enter),
+            None,
+            ModifiersState::empty(),
+            &mut settings,
+            &fonts,
+        );
+        palette.handle_key(
+            &Key::Named(NamedKey::ArrowDown),
+            None,
+            ModifiersState::empty(),
+            &mut settings,
+            &fonts,
+        );
+        palette.handle_key(
+            &Key::Named(NamedKey::ArrowDown),
+            None,
+            ModifiersState::empty(),
+            &mut settings,
+            &fonts,
+        );
+        let commit = palette.handle_key(
+            &Key::Named(NamedKey::Enter),
+            None,
+            ModifiersState::empty(),
+            &mut settings,
+            &fonts,
+        );
+        assert!(commit.settings_changed);
+        assert!(commit.save_settings);
+        assert_eq!(settings.content_padding, 16);
+        assert!(palette.view().is_root());
     }
 }

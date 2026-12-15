@@ -18,6 +18,10 @@ pub const MIN_WINDOW_WIDTH: u32 = 400;
 pub const MAX_WINDOW_WIDTH: u32 = 3840;
 pub const MIN_WINDOW_HEIGHT: u32 = 300;
 pub const MAX_WINDOW_HEIGHT: u32 = 2160;
+pub const CONTENT_PADDING_PRESETS: &[u32] = &[0, 4, 6, 8, 12, 16, 20, 24, 32];
+pub const MIN_CONTENT_PADDING: u32 = 0;
+pub const MAX_CONTENT_PADDING: u32 = 48;
+pub const DEFAULT_CONTENT_PADDING: u32 = crate::window_chrome::CONTENT_PADDING;
 pub const WINDOW_SIZE_PRESETS: &[(u32, u32)] = &[
     (640, 480),
     (800, 600),
@@ -241,6 +245,7 @@ pub struct Settings {
     pub show_scrollbar: bool,
     pub window_width: u32,
     pub window_height: u32,
+    pub content_padding: u32,
 }
 
 impl Default for Settings {
@@ -258,6 +263,7 @@ impl Default for Settings {
             show_scrollbar: true,
             window_width: DEFAULT_WINDOW_WIDTH,
             window_height: DEFAULT_WINDOW_HEIGHT,
+            content_padding: DEFAULT_CONTENT_PADDING,
         }
     }
 }
@@ -357,6 +363,14 @@ impl Settings {
         self.window_height = DEFAULT_WINDOW_HEIGHT;
     }
 
+    pub fn step_content_padding(&mut self, delta: isize) {
+        self.content_padding = step_preset(CONTENT_PADDING_PRESETS, self.content_padding, delta);
+    }
+
+    pub fn set_content_padding(&mut self, padding: u32) {
+        self.content_padding = padding.clamp(MIN_CONTENT_PADDING, MAX_CONTENT_PADDING);
+    }
+
     pub fn parse(text: &str, fonts: &[FontOption]) -> Self {
         let mut settings = Self::default();
         for raw_line in text.lines() {
@@ -436,6 +450,11 @@ impl Settings {
                         settings.window_height = height.clamp(MIN_WINDOW_HEIGHT, MAX_WINDOW_HEIGHT);
                     }
                 }
+                "content_padding" => {
+                    if let Ok(padding) = value.parse::<u32>() {
+                        settings.set_content_padding(padding);
+                    }
+                }
                 _ => {}
             }
         }
@@ -444,7 +463,7 @@ impl Settings {
 
     pub fn serialize(&self) -> String {
         format!(
-            "theme={}\ncorner_radius={}\nfont_family={}\nfont_size={}\nline_height_percent={}\nscrollback_limit={}\nscroll_speed={}\nscroll_on_output={}\nscroll_on_input={}\nshow_scrollbar={}\nwindow_width={}\nwindow_height={}\n",
+            "theme={}\ncorner_radius={}\nfont_family={}\nfont_size={}\nline_height_percent={}\nscrollback_limit={}\nscroll_speed={}\nscroll_on_output={}\nscroll_on_input={}\nshow_scrollbar={}\nwindow_width={}\nwindow_height={}\ncontent_padding={}\n",
             self.theme().id,
             self.corner_radius,
             self.font_family,
@@ -457,6 +476,7 @@ impl Settings {
             self.show_scrollbar,
             self.window_width,
             self.window_height,
+            self.content_padding,
         )
     }
 
@@ -709,6 +729,7 @@ mod tests {
             show_scrollbar: false,
             window_width: 1280,
             window_height: 720,
+            content_padding: 16,
         };
 
         let serialized = settings.serialize();
@@ -733,7 +754,8 @@ mod tests {
             scroll_speed=0\n\
             scroll_on_output=not-a-bool\n\
             window_width=100\n\
-            window_height=99999\n";
+            window_height=99999\n\
+            content_padding=999\n";
         let parsed = Settings::parse(input, &fonts);
 
         assert_eq!(parsed.theme_index, 0);
@@ -746,6 +768,7 @@ mod tests {
         assert!(!parsed.scroll_on_output);
         assert_eq!(parsed.window_width, MIN_WINDOW_WIDTH);
         assert_eq!(parsed.window_height, MAX_WINDOW_HEIGHT);
+        assert_eq!(parsed.content_padding, MAX_CONTENT_PADDING);
     }
 
     #[test]
@@ -815,6 +838,16 @@ mod tests {
             (settings.window_width, settings.window_height),
             (DEFAULT_WINDOW_WIDTH, DEFAULT_WINDOW_HEIGHT)
         );
+
+        assert_eq!(settings.content_padding, DEFAULT_CONTENT_PADDING);
+        settings.step_content_padding(1);
+        assert_eq!(settings.content_padding, 8);
+        settings.step_content_padding(-2);
+        assert_eq!(settings.content_padding, 4);
+        settings.step_content_padding(-2);
+        assert_eq!(settings.content_padding, 32);
+        settings.set_content_padding(100);
+        assert_eq!(settings.content_padding, MAX_CONTENT_PADDING);
     }
 
     #[test]

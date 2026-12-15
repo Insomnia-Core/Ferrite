@@ -16,9 +16,13 @@ pub const TRANSPARENT: bool = true;
 pub const CONTENT_PADDING: u32 = 6;
 pub const CONTENT_TOP: u32 = DRAG_STRIP_H as u32 + CONTENT_PADDING;
 
+pub const fn content_top(padding: u32) -> u32 {
+    DRAG_STRIP_H as u32 + padding
+}
+
 const BUTTON_WIDTH: u32 = 42;
 const BUTTON_HEIGHT: u32 = 26;
-const BUTTON_GAP: u32 = 4;
+const BUTTON_GAP: u32 = 2;
 const BUTTON_RIGHT_INSET: u32 = 10;
 const DOUBLE_CLICK_MS: u64 = 450;
 const DOUBLE_CLICK_DISTANCE: f64 = 5.0;
@@ -370,16 +374,20 @@ pub fn scrollbar_rect(
     rows: usize,
     scrollback_len: usize,
     scroll_offset: usize,
+    padding: u32,
 ) -> Option<ScrollbarRect> {
-    if scrollback_len == 0 || size.width <= 24 || size.height <= CONTENT_TOP + CONTENT_PADDING + 28
+    let top = content_top(padding);
+    if scrollback_len == 0
+        || size.width <= 24
+        || size.height <= top.saturating_add(padding).saturating_add(28)
     {
         return None;
     }
 
     let track_width = 6;
     let track_x = size.width - (RESIZE_MARGIN as u32) - track_width - 2;
-    let track_y = CONTENT_TOP;
-    let track_height = size.height - CONTENT_TOP - CONTENT_PADDING;
+    let track_y = top;
+    let track_height = size.height - top - padding;
     let rows = rows.max(1);
     let total_lines = scrollback_len + rows;
     let thumb_height = ((rows as f64 / total_lines as f64) * f64::from(track_height))
@@ -400,9 +408,15 @@ pub fn scrollbar_rect(
     })
 }
 
-pub fn content_grid(size: PhysicalSize<u32>, cell_size: (u32, u32)) -> (usize, usize) {
-    let content_width = size.width.saturating_sub(CONTENT_PADDING * 2);
-    let content_height = size.height.saturating_sub(CONTENT_TOP + CONTENT_PADDING);
+pub fn content_grid(
+    size: PhysicalSize<u32>,
+    cell_size: (u32, u32),
+    padding: u32,
+) -> (usize, usize) {
+    let content_width = size.width.saturating_sub(padding.saturating_mul(2));
+    let content_height = size
+        .height
+        .saturating_sub(content_top(padding).saturating_add(padding));
     (
         (content_width / cell_size.0.max(1)).max(1) as usize,
         (content_height / cell_size.1.max(1)).max(1) as usize,
@@ -412,9 +426,10 @@ pub fn content_grid(size: PhysicalSize<u32>, cell_size: (u32, u32)) -> (usize, u
 pub fn terminal_cell(
     position: PhysicalPosition<f64>,
     cell_size: (u32, u32),
+    padding: u32,
 ) -> Option<(usize, usize)> {
-    let x = position.x - f64::from(CONTENT_PADDING);
-    let y = position.y - f64::from(CONTENT_TOP);
+    let x = position.x - f64::from(padding);
+    let y = position.y - f64::from(content_top(padding));
     if x < 0.0 || y < 0.0 {
         return None;
     }
@@ -536,7 +551,11 @@ mod tests {
         chrome.cursor_moved(PhysicalPosition::new(100.0, 50.0), size(), now);
         assert_eq!(chrome.hit_target(size(), now, false), HitTarget::Content);
         assert_eq!(
-            terminal_cell(PhysicalPosition::new(6.0, CONTENT_TOP as f64), (12, 24)),
+            terminal_cell(
+                PhysicalPosition::new(6.0, CONTENT_TOP as f64),
+                (12, 24),
+                CONTENT_PADDING
+            ),
             Some((0, 0))
         );
     }
@@ -584,22 +603,46 @@ mod tests {
 
     #[test]
     fn content_grid_keeps_a_six_pixel_inset_and_drag_strip() {
-        assert_eq!(content_grid(size(), (12, 24)), (65, 23));
+        assert_eq!(content_grid(size(), (12, 24), CONTENT_PADDING), (65, 23));
         assert_eq!(
-            terminal_cell(PhysicalPosition::new(6.0, f64::from(CONTENT_TOP)), (12, 24)),
+            terminal_cell(
+                PhysicalPosition::new(6.0, f64::from(CONTENT_TOP)),
+                (12, 24),
+                CONTENT_PADDING
+            ),
             Some((0, 0))
         );
         assert_eq!(
-            terminal_cell(PhysicalPosition::new(6.0, 35.0), (12, 24)),
+            terminal_cell(PhysicalPosition::new(6.0, 35.0), (12, 24), CONTENT_PADDING),
             None
         );
     }
 
     #[test]
-    fn scrollbar_geometry_avoids_resize_margin_and_roundtrips_offsets() {
-        assert_eq!(scrollbar_rect(size(), 23, 0, 0), None);
+    fn custom_padding_shifts_grid_terminal_cells_and_scrollbar() {
+        let padding = 16_u32;
+        assert_eq!(content_top(padding), 46);
+        assert_eq!(content_grid(size(), (12, 24), padding), (64, 22));
+        assert_eq!(
+            terminal_cell(PhysicalPosition::new(15.0, 46.0), (12, 24), padding),
+            None
+        );
+        assert_eq!(
+            terminal_cell(PhysicalPosition::new(16.0, 46.0), (12, 24), padding),
+            Some((0, 0))
+        );
 
-        let bottom = scrollbar_rect(size(), 23, 200, 0).expect("scrollbar should appear");
+        let sb = scrollbar_rect(size(), 22, 200, 0, padding).expect("scrollbar should appear");
+        assert_eq!(sb.track_y, 46);
+        assert_eq!(sb.track_height, size().height - 46 - 16);
+    }
+
+    #[test]
+    fn scrollbar_geometry_avoids_resize_margin_and_roundtrips_offsets() {
+        assert_eq!(scrollbar_rect(size(), 23, 0, 0, CONTENT_PADDING), None);
+
+        let bottom =
+            scrollbar_rect(size(), 23, 200, 0, CONTENT_PADDING).expect("scrollbar should appear");
         assert!(
             f64::from(bottom.track_x + bottom.track_width)
                 <= f64::from(size().width) - RESIZE_MARGIN
@@ -609,7 +652,8 @@ mod tests {
             bottom.track_y + bottom.track_height
         );
 
-        let top = scrollbar_rect(size(), 23, 200, 200).expect("scrollbar should appear");
+        let top =
+            scrollbar_rect(size(), 23, 200, 200, CONTENT_PADDING).expect("scrollbar should appear");
         assert_eq!(top.thumb_y, top.track_y);
 
         let top_center_y = f64::from(top.thumb_y) + f64::from(top.thumb_height) * 0.5;

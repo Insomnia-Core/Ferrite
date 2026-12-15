@@ -11,7 +11,7 @@ use crate::settings::{FontOption, Settings, BUNDLED_FONT_NAME, DEFAULT_FONT_SIZE
 use crate::surface::WindowSurface;
 use crate::terminal::Terminal;
 use crate::window_chrome::{
-    scrollbar_rect, ChromeButton, WindowChrome, CONTENT_PADDING, CONTENT_TOP, ROUNDED_CORNERS,
+    content_top, scrollbar_rect, ChromeButton, WindowChrome, ROUNDED_CORNERS,
 };
 
 const UI_ICON_SIZE: f32 = 20.0;
@@ -154,6 +154,8 @@ impl Renderer {
         ctx: &FrameContext<'_>,
     ) {
         let theme = ctx.settings.theme();
+        let padding = ctx.settings.content_padding;
+        let top_offset = content_top(padding);
         let cell_width = self.cell_width;
         let cell_height = self.cell_height;
         let baseline = self.baseline;
@@ -177,8 +179,8 @@ impl Renderer {
                     height: pixel_height,
                 };
                 canvas.fill_rect(
-                    CONTENT_PADDING as usize + col * cell_width,
-                    CONTENT_TOP as usize + row * cell_height,
+                    padding as usize + col * cell_width,
+                    top_offset as usize + row * cell_height,
                     cell_width,
                     cell_height,
                     background,
@@ -198,8 +200,8 @@ impl Renderer {
                 } else {
                     cell.fg.resolve(theme, cell.bold)
                 };
-                let left = CONTENT_PADDING as usize + col * cell_width;
-                let top = CONTENT_TOP as usize + row * cell_height;
+                let left = padding as usize + col * cell_width;
+                let top = top_offset as usize + row * cell_height;
 
                 if is_nerd_font_icon(cell.ch) {
                     let can_span_two = col + 1 < cols
@@ -254,6 +256,7 @@ impl Renderer {
                 ctx.terminal.rows(),
                 ctx.terminal.scrollback_len(),
                 ctx.terminal.scroll_offset(),
+                padding,
             ) {
                 let mut canvas = Canvas {
                     pixels,
@@ -1348,6 +1351,7 @@ fn blend(foreground: u32, background: u32, coverage: u8) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::window_chrome::{CONTENT_PADDING, CONTENT_TOP};
 
     #[test]
     fn bundled_nerd_font_contains_powerline_and_nerd_font_icons() {
@@ -1676,5 +1680,43 @@ mod tests {
             close_pixels_hover.contains(&opaque(theme.ansi[9])),
             "hovered close icon should use theme red"
         );
+    }
+
+    #[test]
+    fn render_frame_applies_custom_content_padding() {
+        let mut renderer = Renderer::new();
+        let fonts = crate::settings::discover_fonts();
+        let chrome = WindowChrome::new(Instant::now());
+        let palette = CommandPalette::new();
+
+        let w = 240_u32;
+        let h = 160_u32;
+        let mut terminal = Terminal::new(8, 2);
+        terminal.feed(b"\x1b[41m ");
+
+        let settings = Settings {
+            content_padding: 20,
+            ..Default::default()
+        };
+        let theme = settings.theme();
+        let mut pixels = vec![0_u32; (w * h) as usize];
+        let ctx = FrameContext {
+            terminal: &terminal,
+            size: PhysicalSize::new(w, h),
+            chrome: &chrome,
+            now: Instant::now(),
+            maximized: false,
+            corner_radius: 0,
+            settings: &settings,
+            fonts: &fonts,
+            palette: &palette,
+            scrollbar_active: false,
+        };
+        renderer.render_frame(&mut pixels, w as usize, h as usize, true, &ctx);
+
+        let top = content_top(20) as usize;
+        assert_eq!(pixels[top * w as usize + 19], opaque(theme.bg));
+        assert_eq!(pixels[(top - 1) * w as usize + 20], opaque(theme.bg));
+        assert_eq!(pixels[top * w as usize + 20], opaque(theme.ansi[1]));
     }
 }
