@@ -1,3 +1,5 @@
+use std::time::{Duration, Instant};
+
 use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 
@@ -7,6 +9,34 @@ use crate::settings::{
 };
 
 pub const PALETTE_MAX_VISIBLE_ROWS: usize = 8;
+const BACKDROP_DURATION: Duration = Duration::from_millis(320);
+
+struct BackdropTransition {
+    from: f32,
+    started: Instant,
+}
+
+impl BackdropTransition {
+    fn amount(&self, now: Instant, to: f32) -> f32 {
+        let time = now.saturating_duration_since(self.started).as_secs_f32()
+            / BACKDROP_DURATION.as_secs_f32();
+        if time >= 1.0 {
+            return to;
+        }
+        // Bounce off the target, then settle with successively smaller rebounds.
+        let (shift, floor) = if time < 1.0 / 2.75 {
+            (0.0, 0.0)
+        } else if time < 2.0 / 2.75 {
+            (1.5 / 2.75, 0.75)
+        } else if time < 2.5 / 2.75 {
+            (2.25 / 2.75, 0.9375)
+        } else {
+            (2.625 / 2.75, 0.984375)
+        };
+        let progress = (7.5625 * (time - shift).powi(2) + floor).min(1.0);
+        self.from + (to - self.from) * progress
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PaletteCategory {
@@ -471,6 +501,7 @@ impl PaletteLayout {
 
 pub struct CommandPalette {
     open: bool,
+    backdrop_transition: Option<BackdropTransition>,
     view: PaletteView,
     category: PaletteCategory,
     query: String,
@@ -495,6 +526,7 @@ impl CommandPalette {
     pub fn with_shells(shells: Vec<ShellOption>) -> Self {
         Self {
             open: false,
+            backdrop_transition: None,
             view: PaletteView::Root,
             category: PaletteCategory::All,
             query: String::new(),
@@ -508,6 +540,29 @@ impl CommandPalette {
 
     pub fn is_open(&self) -> bool {
         self.open
+    }
+
+    pub fn backdrop_amount(&self, now: Instant) -> f32 {
+        let target = if self.open { 1.0 } else { 0.0 };
+        self.backdrop_transition
+            .as_ref()
+            .map_or(target, |transition| transition.amount(now, target))
+    }
+
+    pub fn is_backdrop_animating(&self, now: Instant) -> bool {
+        self.backdrop_transition
+            .as_ref()
+            .is_some_and(|transition| now < transition.started + BACKDROP_DURATION)
+    }
+
+    fn set_open(&mut self, open: bool, now: Instant) {
+        if self.open != open {
+            self.backdrop_transition = Some(BackdropTransition {
+                from: self.backdrop_amount(now),
+                started: now,
+            });
+            self.open = open;
+        }
     }
 
     pub fn view(&self) -> &PaletteView {
@@ -539,7 +594,7 @@ impl CommandPalette {
     }
 
     pub fn open(&mut self) {
-        self.open = true;
+        self.set_open(true, Instant::now());
         self.view = PaletteView::Root;
         self.category = PaletteCategory::All;
         self.query.clear();
@@ -557,7 +612,7 @@ impl CommandPalette {
         if self.revert_subpicker_preview(settings) {
             outcome.settings_changed = true;
         }
-        self.open = false;
+        self.set_open(false, Instant::now());
         self.view = PaletteView::Root;
         self.query.clear();
         self.selected = 0;
@@ -1652,6 +1707,27 @@ mod tests {
             assert_eq!(modal.x * 2 + modal.width, size.width);
             assert_eq!(modal.y * 2 + modal.height, size.height);
         }
+    }
+
+    #[test]
+    fn palette_backdrop_bounces_and_reverses_without_jumping() {
+        let mut palette = CommandPalette::with_shells(Vec::new());
+        let start = Instant::now();
+        palette.set_open(true, start);
+
+        assert_eq!(palette.backdrop_amount(start), 0.0);
+        let first_peak = start + Duration::from_millis(116);
+        let rebound = start + Duration::from_millis(175);
+        let amount = palette.backdrop_amount(rebound);
+        assert!(amount > 0.0 && amount < palette.backdrop_amount(first_peak));
+        assert_eq!(palette.backdrop_amount(start + BACKDROP_DURATION), 1.0);
+
+        palette.set_open(false, rebound);
+        assert_eq!(palette.backdrop_amount(rebound), amount);
+        assert!(palette.is_backdrop_animating(rebound));
+        assert!(palette.backdrop_amount(rebound + Duration::from_millis(80)) < amount);
+        assert_eq!(palette.backdrop_amount(rebound + BACKDROP_DURATION), 0.0);
+        assert!(!palette.is_backdrop_animating(rebound + BACKDROP_DURATION));
     }
 
     #[test]

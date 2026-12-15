@@ -87,18 +87,24 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut scroll_accumulator = 0.0_f64;
     let mut scrollbar_drag: Option<f64> = None;
     let mut scrollbar_hovered = false;
+    let mut next_animation_frame = None;
 
     window.request_redraw();
     event_loop.run(move |event, target| {
-        let now = Instant::now();
-        if chrome.is_animating(now) {
-            target.set_control_flow(ControlFlow::WaitUntil(now + Duration::from_millis(16)));
-            window.request_redraw();
-        } else {
-            target.set_control_flow(ControlFlow::Wait);
-        }
-
         match event {
+            Event::AboutToWait => {
+                let now = Instant::now();
+                if next_animation_frame.is_some_and(|deadline| now >= deadline) {
+                    next_animation_frame = None;
+                    window.request_redraw();
+                }
+                if chrome.is_animating(now) || palette.is_backdrop_animating(now) {
+                    next_animation_frame.get_or_insert(now + Duration::from_millis(16));
+                }
+                target.set_control_flow(
+                    next_animation_frame.map_or(ControlFlow::Wait, ControlFlow::WaitUntil),
+                );
+            }
             Event::UserEvent(UserEvent::Output(bytes)) => {
                 terminal.feed(&bytes);
                 if chrome.pointer().is_some() {

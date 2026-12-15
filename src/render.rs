@@ -376,7 +376,9 @@ impl Renderer {
             }
         }
 
-        if ctx.palette.is_open() {
+        let backdrop = ctx.palette.backdrop_amount(ctx.now);
+        let blur_opacity = (255.0 * backdrop).round() as u8;
+        if blur_opacity > 0 {
             self.blur_buffer.resize(pixel_width * pixel_height, 0);
             blur_lines(
                 pixels,
@@ -385,6 +387,7 @@ impl Renderer {
                 pixel_width,
                 1,
                 pixel_width,
+                255,
             );
             blur_lines(
                 &self.blur_buffer,
@@ -393,7 +396,24 @@ impl Renderer {
                 pixel_height,
                 pixel_width,
                 1,
+                blur_opacity,
             );
+            let mut canvas = Canvas {
+                pixels,
+                width: pixel_width,
+                height: pixel_height,
+            };
+            canvas.fill_rect_alpha(
+                0,
+                0,
+                pixel_width,
+                pixel_height,
+                0x000000,
+                (96.0 * backdrop).round() as u8,
+            );
+        }
+
+        if ctx.palette.is_open() {
             self.draw_palette(
                 pixels,
                 pixel_width,
@@ -437,16 +457,6 @@ impl Renderer {
                 width: pixel_width,
                 height: pixel_height,
             };
-            canvas.fill_rect_alpha(0, 0, pixel_width, pixel_height, 0x000000, 96);
-            canvas.fill_rounded_rect_xywh(
-                layout.modal.x as usize + 2,
-                layout.modal.y as usize + 4,
-                layout.modal.width as usize,
-                layout.modal.height as usize,
-                0x000000,
-                96,
-                12,
-            );
             canvas.fill_rounded_rect_xywh(
                 layout.modal.x as usize,
                 layout.modal.y as usize,
@@ -1377,6 +1387,7 @@ fn blur_lines(
     line_len: usize,
     pixel_stride: usize,
     line_stride: usize,
+    opacity: u8,
 ) {
     let radius = PALETTE_BLUR_RADIUS;
     let samples = (radius * 2 + 1) as u32;
@@ -1398,7 +1409,12 @@ fn blur_lines(
                 color |= ((*sum + samples / 2) / samples) << shift;
                 *sum = *sum + ((entering >> shift) & 0xff) - ((leaving >> shift) & 0xff);
             }
-            target[start + offset * pixel_stride] = opaque(color);
+            let pixel = &mut target[start + offset * pixel_stride];
+            *pixel = if opacity == 255 {
+                opaque(color)
+            } else {
+                blend(color, *pixel, opacity)
+            };
         }
     }
 }
@@ -1499,8 +1515,8 @@ mod tests {
         let mut scratch = pixels.clone();
         pixels[center * size + center] = opaque(0xffffff);
 
-        blur_lines(&pixels, &mut scratch, size, size, 1, size);
-        blur_lines(&scratch, &mut pixels, size, size, size, 1);
+        blur_lines(&pixels, &mut scratch, size, size, 1, size, 255);
+        blur_lines(&scratch, &mut pixels, size, size, size, 1, 255);
 
         assert!(pixels[center * size + center] < opaque(0xffffff));
         assert!(pixels[(center + 1) * size + center + 1] > opaque(0));
