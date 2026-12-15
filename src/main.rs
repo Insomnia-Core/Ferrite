@@ -10,7 +10,7 @@ use std::error::Error;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use palette::{CommandPalette, PaletteOutcome, ScrollCommand};
+use palette::{CommandPalette, PaletteOutcome, ScrollCommand, WindowCommand};
 use pty::{PtySession, UserEvent};
 use render::{FrameContext, Renderer};
 use settings::{discover_fonts, FontOption, Settings};
@@ -28,20 +28,24 @@ use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
 use winit::window::{CursorIcon, Fullscreen, WindowBuilder};
 
 fn main() -> Result<(), Box<dyn Error>> {
+    let fonts = discover_fonts();
+    let mut settings = Settings::load(&fonts);
+
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build()?;
     let window = Arc::new(
         WindowBuilder::new()
             .with_title("Termite")
             .with_decorations(false)
             .with_transparent(TRANSPARENT)
-            .with_inner_size(Size::Physical(PhysicalSize::new(800, 600)))
+            .with_inner_size(Size::Physical(PhysicalSize::new(
+                settings.window_width,
+                settings.window_height,
+            )))
             .build(&event_loop)?,
     );
 
     let mut surface = WindowSurface::new(window.clone())?;
 
-    let fonts = discover_fonts();
-    let mut settings = Settings::load(&fonts);
     let mut renderer = Renderer::new();
     renderer.apply_font_settings(&settings, &fonts);
 
@@ -216,7 +220,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                                         );
                                         apply_palette_outcome(
                                             outcome,
-                                            &settings,
+                                            &mut settings,
                                             &fonts,
                                             &mut renderer,
                                             &mut terminal,
@@ -380,7 +384,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                         let outcome = palette.toggle(&mut settings);
                         apply_palette_outcome(
                             outcome,
-                            &settings,
+                            &mut settings,
                             &fonts,
                             &mut renderer,
                             &mut terminal,
@@ -397,7 +401,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                         );
                         apply_palette_outcome(
                             outcome,
-                            &settings,
+                            &mut settings,
                             &fonts,
                             &mut renderer,
                             &mut terminal,
@@ -419,9 +423,10 @@ fn main() -> Result<(), Box<dyn Error>> {
                                     settings_changed: true,
                                     save_settings: true,
                                     scroll_command: None,
+                                    window_command: None,
                                     needs_redraw: true,
                                 },
-                                &settings,
+                                &mut settings,
                                 &fonts,
                                 &mut renderer,
                                 &mut terminal,
@@ -492,7 +497,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 
 fn apply_palette_outcome(
     outcome: PaletteOutcome,
-    settings: &Settings,
+    settings: &mut Settings,
     fonts: &[FontOption],
     renderer: &mut Renderer,
     terminal: &mut Terminal,
@@ -523,7 +528,35 @@ fn apply_palette_outcome(
             ScrollCommand::ScrollToBottom => terminal.scroll_to_bottom(),
         }
     }
-    if outcome.needs_redraw || outcome.settings_changed || outcome.scroll_command.is_some() {
+    if let Some(cmd) = outcome.window_command {
+        match cmd {
+            WindowCommand::UseCurrentSize => {
+                let size = window.inner_size();
+                settings.set_window_size(size.width, size.height);
+                settings.save();
+            }
+            WindowCommand::ResizeToDefault => {
+                if !window.is_maximized() && window.fullscreen().is_none() {
+                    let target_size =
+                        PhysicalSize::new(settings.window_width, settings.window_height);
+                    if let Some(applied) = window.request_inner_size(target_size) {
+                        if applied.width > 0 && applied.height > 0 {
+                            let (cols, rows) = content_grid(applied, renderer.cell_size());
+                            terminal.resize(cols, rows);
+                            if let Err(error) = session.resize(cols as u16, rows as u16, applied) {
+                                eprintln!("Could not resize PTY: {error}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if outcome.needs_redraw
+        || outcome.settings_changed
+        || outcome.scroll_command.is_some()
+        || outcome.window_command.is_some()
+    {
         window.request_redraw();
     }
 }

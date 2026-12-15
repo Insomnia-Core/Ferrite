@@ -467,7 +467,7 @@ impl Renderer {
                 search_text_y,
                 search_text_h,
                 query_max_w,
-                "Search theme, font, scrolling settings...",
+                "Search theme, font, scrolling, window settings...",
                 UI_TEXT_SIZE,
                 theme.palette_muted,
             );
@@ -620,6 +620,7 @@ impl Renderer {
                         PaletteCategory::Theme => "Theme",
                         PaletteCategory::Font => "Font",
                         PaletteCategory::Scrolling => "Scroll",
+                        PaletteCategory::Window => "Window",
                         PaletteCategory::All => "All",
                     };
                     let badge_w = self.measure_ui_text(badge, UI_SMALL_SIZE) + 12;

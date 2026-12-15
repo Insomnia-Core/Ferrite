@@ -1,7 +1,10 @@
 use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 
-use crate::settings::{FontOption, Settings, SCROLLBACK_PRESETS, THEMES};
+use crate::settings::{
+    FontOption, Settings, DEFAULT_WINDOW_HEIGHT, DEFAULT_WINDOW_WIDTH, SCROLLBACK_PRESETS, THEMES,
+    WINDOW_SIZE_PRESETS,
+};
 use crate::window_chrome::CONTENT_TOP;
 
 pub const PALETTE_MAX_VISIBLE_ROWS: usize = 8;
@@ -12,6 +15,7 @@ pub enum PaletteCategory {
     Theme,
     Font,
     Scrolling,
+    Window,
 }
 
 impl PaletteCategory {
@@ -21,6 +25,7 @@ impl PaletteCategory {
             Self::Theme => "Theme",
             Self::Font => "Font",
             Self::Scrolling => "Scrolling",
+            Self::Window => "Window",
         }
     }
 
@@ -29,16 +34,18 @@ impl PaletteCategory {
             Self::All => Self::Theme,
             Self::Theme => Self::Font,
             Self::Font => Self::Scrolling,
-            Self::Scrolling => Self::All,
+            Self::Scrolling => Self::Window,
+            Self::Window => Self::All,
         }
     }
 
     pub fn prev(self) -> Self {
         match self {
-            Self::All => Self::Scrolling,
+            Self::All => Self::Window,
             Self::Theme => Self::All,
             Self::Font => Self::Theme,
             Self::Scrolling => Self::Font,
+            Self::Window => Self::Scrolling,
         }
     }
 }
@@ -46,9 +53,19 @@ impl PaletteCategory {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PaletteView {
     Root,
-    ThemePicker { original_theme: usize },
-    FontFamilyPicker { original_font: String },
-    ScrollbackPicker { original_limit: usize },
+    ThemePicker {
+        original_theme: usize,
+    },
+    FontFamilyPicker {
+        original_font: String,
+    },
+    ScrollbackPicker {
+        original_limit: usize,
+    },
+    WindowSizePicker {
+        original_width: u32,
+        original_height: u32,
+    },
 }
 
 impl PaletteView {
@@ -58,6 +75,7 @@ impl PaletteView {
             Self::ThemePicker { .. } => "Theme >",
             Self::FontFamilyPicker { .. } => "Font >",
             Self::ScrollbackPicker { .. } => "Scrolling >",
+            Self::WindowSizePicker { .. } => "Window >",
         }
     }
 
@@ -85,6 +103,12 @@ pub enum PaletteAction {
     ClearScrollback,
     ScrollToTop,
     ScrollToBottom,
+    DefaultWindowSize,
+    DefaultWindowWidth,
+    DefaultWindowHeight,
+    UseCurrentWindowSize,
+    ApplyDefaultWindowSize,
+    ResetDefaultWindowSize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -94,11 +118,18 @@ pub enum ScrollCommand {
     ScrollToBottom,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WindowCommand {
+    UseCurrentSize,
+    ResizeToDefault,
+}
+
 #[derive(Default, Debug, PartialEq, Eq)]
 pub struct PaletteOutcome {
     pub settings_changed: bool,
     pub save_settings: bool,
     pub scroll_command: Option<ScrollCommand>,
+    pub window_command: Option<WindowCommand>,
     pub needs_redraw: bool,
 }
 
@@ -118,6 +149,7 @@ enum EntryKind {
     ThemeOption(usize),
     FontOption(usize),
     ScrollbackOption(usize),
+    WindowSizeOption(u32, u32),
 }
 
 struct RootSpec {
@@ -230,6 +262,42 @@ const ROOT_SPECS: &[RootSpec] = &[
         title: "Scroll to Bottom",
         keywords: "scrolling bottom latest live end",
     },
+    RootSpec {
+        action: PaletteAction::DefaultWindowSize,
+        category: PaletteCategory::Window,
+        title: "Default Window Size",
+        keywords: "window default size dimensions width height preset",
+    },
+    RootSpec {
+        action: PaletteAction::DefaultWindowWidth,
+        category: PaletteCategory::Window,
+        title: "Default Window Width",
+        keywords: "window default width px size",
+    },
+    RootSpec {
+        action: PaletteAction::DefaultWindowHeight,
+        category: PaletteCategory::Window,
+        title: "Default Window Height",
+        keywords: "window default height px size",
+    },
+    RootSpec {
+        action: PaletteAction::UseCurrentWindowSize,
+        category: PaletteCategory::Window,
+        title: "Use Current Window Size",
+        keywords: "window save current size default",
+    },
+    RootSpec {
+        action: PaletteAction::ApplyDefaultWindowSize,
+        category: PaletteCategory::Window,
+        title: "Resize Window to Default Size",
+        keywords: "window apply resize default size",
+    },
+    RootSpec {
+        action: PaletteAction::ResetDefaultWindowSize,
+        category: PaletteCategory::Window,
+        title: "Reset Default Window Size",
+        keywords: "window reset default 800 600",
+    },
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -253,7 +321,7 @@ impl UiRect {
 pub struct PaletteLayout {
     pub modal: UiRect,
     pub search: UiRect,
-    pub tabs: Option<[(PaletteCategory, UiRect); 4]>,
+    pub tabs: Option<[(PaletteCategory, UiRect); 5]>,
     pub list: UiRect,
     pub row_height: u32,
     pub visible_rows: usize,
@@ -298,8 +366,8 @@ impl PaletteLayout {
         let tabs = if show_tabs {
             let tab_y = search.y + search.height + tabs_gap;
             let gap = 6_u32;
-            let total_gaps = gap * 3;
-            let tab_w = inner_w.saturating_sub(total_gaps) / 4;
+            let total_gaps = gap * 4;
+            let tab_w = inner_w.saturating_sub(total_gaps) / 5;
             Some([
                 (
                     PaletteCategory::All,
@@ -333,7 +401,16 @@ impl PaletteLayout {
                     UiRect {
                         x: modal_x + padding + (tab_w + gap) * 3,
                         y: tab_y,
-                        width: inner_w.saturating_sub((tab_w + gap) * 3),
+                        width: tab_w,
+                        height: tabs_height,
+                    },
+                ),
+                (
+                    PaletteCategory::Window,
+                    UiRect {
+                        x: modal_x + padding + (tab_w + gap) * 4,
+                        y: tab_y,
+                        width: inner_w.saturating_sub((tab_w + gap) * 4),
                         height: tabs_height,
                     },
                 ),
@@ -771,6 +848,20 @@ impl CommandPalette {
                     false
                 }
             }
+            PaletteView::WindowSizePicker {
+                original_width,
+                original_height,
+            } => {
+                if settings.window_width != *original_width
+                    || settings.window_height != *original_height
+                {
+                    settings.window_width = *original_width;
+                    settings.window_height = *original_height;
+                    true
+                } else {
+                    false
+                }
+            }
         }
     }
 
@@ -800,7 +891,9 @@ impl CommandPalette {
                 }
                 false
             }
-            EntryKind::ScrollbackOption(_) | EntryKind::Root(_) => false,
+            EntryKind::ScrollbackOption(_)
+            | EntryKind::WindowSizeOption(_, _)
+            | EntryKind::Root(_) => false,
         }
     }
 
@@ -815,6 +908,7 @@ impl CommandPalette {
             return PaletteOutcome::default();
         };
 
+        let mut window_command = None;
         let changed = match action {
             PaletteAction::SelectTheme | PaletteAction::NextTheme => {
                 settings.step_theme(delta);
@@ -858,18 +952,45 @@ impl CommandPalette {
                 settings.show_scrollbar = !settings.show_scrollbar;
                 true
             }
+            PaletteAction::DefaultWindowSize => {
+                settings.step_window_size_preset(delta);
+                window_command = Some(WindowCommand::ResizeToDefault);
+                true
+            }
+            PaletteAction::DefaultWindowWidth => {
+                let prev = settings.window_width;
+                settings.step_window_width(delta as i32 * 40);
+                let changed = settings.window_width != prev;
+                if changed {
+                    window_command = Some(WindowCommand::ResizeToDefault);
+                }
+                changed
+            }
+            PaletteAction::DefaultWindowHeight => {
+                let prev = settings.window_height;
+                settings.step_window_height(delta as i32 * 40);
+                let changed = settings.window_height != prev;
+                if changed {
+                    window_command = Some(WindowCommand::ResizeToDefault);
+                }
+                changed
+            }
             PaletteAction::IncreaseFontSize
             | PaletteAction::DecreaseFontSize
             | PaletteAction::ResetFontSize
             | PaletteAction::ClearScrollback
             | PaletteAction::ScrollToTop
-            | PaletteAction::ScrollToBottom => false,
+            | PaletteAction::ScrollToBottom
+            | PaletteAction::UseCurrentWindowSize
+            | PaletteAction::ApplyDefaultWindowSize
+            | PaletteAction::ResetDefaultWindowSize => false,
         };
 
         PaletteOutcome {
             settings_changed: changed,
             save_settings: changed,
             scroll_command: None,
+            window_command,
             needs_redraw: changed,
         }
     }
@@ -1056,6 +1177,68 @@ impl CommandPalette {
                     ..Default::default()
                 }
             }
+            EntryKind::Root(PaletteAction::DefaultWindowSize) => {
+                self.view = PaletteView::WindowSizePicker {
+                    original_width: settings.window_width,
+                    original_height: settings.window_height,
+                };
+                self.query.clear();
+                self.selected = WINDOW_SIZE_PRESETS
+                    .iter()
+                    .position(|&(w, h)| w == settings.window_width && h == settings.window_height)
+                    .unwrap_or(0);
+                self.list_scroll = 0;
+                self.ensure_selected_visible();
+                self.hovered_row = None;
+                PaletteOutcome {
+                    needs_redraw: true,
+                    ..Default::default()
+                }
+            }
+            EntryKind::Root(PaletteAction::DefaultWindowWidth) => {
+                let prev = settings.window_width;
+                settings.step_window_width(40);
+                let changed = settings.window_width != prev;
+                PaletteOutcome {
+                    settings_changed: changed,
+                    save_settings: changed,
+                    window_command: changed.then_some(WindowCommand::ResizeToDefault),
+                    needs_redraw: changed,
+                    ..Default::default()
+                }
+            }
+            EntryKind::Root(PaletteAction::DefaultWindowHeight) => {
+                let prev = settings.window_height;
+                settings.step_window_height(40);
+                let changed = settings.window_height != prev;
+                PaletteOutcome {
+                    settings_changed: changed,
+                    save_settings: changed,
+                    window_command: changed.then_some(WindowCommand::ResizeToDefault),
+                    needs_redraw: changed,
+                    ..Default::default()
+                }
+            }
+            EntryKind::Root(PaletteAction::UseCurrentWindowSize) => PaletteOutcome {
+                window_command: Some(WindowCommand::UseCurrentSize),
+                needs_redraw: true,
+                ..Default::default()
+            },
+            EntryKind::Root(PaletteAction::ApplyDefaultWindowSize) => PaletteOutcome {
+                window_command: Some(WindowCommand::ResizeToDefault),
+                needs_redraw: true,
+                ..Default::default()
+            },
+            EntryKind::Root(PaletteAction::ResetDefaultWindowSize) => {
+                settings.reset_window_size();
+                PaletteOutcome {
+                    settings_changed: true,
+                    save_settings: true,
+                    window_command: Some(WindowCommand::ResizeToDefault),
+                    needs_redraw: true,
+                    ..Default::default()
+                }
+            }
             EntryKind::ThemeOption(idx) => {
                 settings.theme_index = idx;
                 self.view = PaletteView::Root;
@@ -1096,6 +1279,21 @@ impl CommandPalette {
                 PaletteOutcome {
                     settings_changed: true,
                     save_settings: true,
+                    needs_redraw: true,
+                    ..Default::default()
+                }
+            }
+            EntryKind::WindowSizeOption(width, height) => {
+                settings.set_window_size(width, height);
+                self.view = PaletteView::Root;
+                self.query.clear();
+                self.selected = 0;
+                self.list_scroll = 0;
+                self.hovered_row = None;
+                PaletteOutcome {
+                    settings_changed: true,
+                    save_settings: true,
+                    window_command: Some(WindowCommand::ResizeToDefault),
                     needs_redraw: true,
                     ..Default::default()
                 }
@@ -1217,6 +1415,27 @@ impl CommandPalette {
                     ))
                 })
                 .collect(),
+            PaletteView::WindowSizePicker { .. } => WINDOW_SIZE_PRESETS
+                .iter()
+                .filter_map(|&(width, height)| {
+                    let label = format!("{width} x {height}");
+                    if !matches_query(&self.query, &[&label, "window size px"]) {
+                        return None;
+                    }
+                    let active = settings.window_width == width && settings.window_height == height;
+                    Some((
+                        EntryKind::WindowSizeOption(width, height),
+                        PaletteRow {
+                            category: PaletteCategory::Window,
+                            title: label,
+                            value: active.then(|| "Active".to_owned()),
+                            adjustable: false,
+                            active,
+                            swatches: None,
+                        },
+                    ))
+                })
+                .collect(),
         }
     }
 }
@@ -1248,7 +1467,24 @@ fn root_action_value(action: PaletteAction, settings: &Settings) -> (Option<Stri
         PaletteAction::ShowScrollbar => (Some(on_off(settings.show_scrollbar).to_owned()), true),
         PaletteAction::ClearScrollback
         | PaletteAction::ScrollToTop
-        | PaletteAction::ScrollToBottom => (None, false),
+        | PaletteAction::ScrollToBottom
+        | PaletteAction::UseCurrentWindowSize
+        | PaletteAction::ApplyDefaultWindowSize => (None, false),
+        PaletteAction::DefaultWindowSize => (
+            Some(format!(
+                "{} x {}",
+                settings.window_width, settings.window_height
+            )),
+            true,
+        ),
+        PaletteAction::DefaultWindowWidth => (Some(format!("{} px", settings.window_width)), true),
+        PaletteAction::DefaultWindowHeight => {
+            (Some(format!("{} px", settings.window_height)), true)
+        }
+        PaletteAction::ResetDefaultWindowSize => (
+            Some(format!("{DEFAULT_WINDOW_WIDTH} x {DEFAULT_WINDOW_HEIGHT}")),
+            false,
+        ),
     }
 }
 
@@ -1332,6 +1568,9 @@ mod tests {
         assert!(all_rows
             .iter()
             .any(|r| r.category == PaletteCategory::Scrolling));
+        assert!(all_rows
+            .iter()
+            .any(|r| r.category == PaletteCategory::Window));
 
         // Tab cycles category filters.
         palette.handle_key(
@@ -1372,6 +1611,19 @@ mod tests {
             .rows(&settings, &fonts)
             .iter()
             .all(|r| r.category == PaletteCategory::Scrolling));
+
+        palette.handle_key(
+            &Key::Named(NamedKey::Tab),
+            None,
+            ModifiersState::empty(),
+            &mut settings,
+            &fonts,
+        );
+        assert_eq!(palette.category(), PaletteCategory::Window);
+        assert!(palette
+            .rows(&settings, &fonts)
+            .iter()
+            .all(|r| r.category == PaletteCategory::Window));
 
         // Text filtering narrows results across title and category.
         palette.handle_key(
@@ -1630,5 +1882,141 @@ mod tests {
             &fonts,
         );
         assert_eq!(palette.query(), "");
+    }
+
+    #[test]
+    fn window_size_section_updates_presets_dimensions_and_commands() {
+        let mut palette = CommandPalette::new();
+        let mut settings = Settings::default();
+        let fonts = test_fonts();
+        palette.open();
+
+        // Switch to Window tab (Shift+Tab from All wraps to Window).
+        palette.handle_key(
+            &Key::Named(NamedKey::Tab),
+            None,
+            ModifiersState::SHIFT,
+            &mut settings,
+            &fonts,
+        );
+        assert_eq!(palette.category(), PaletteCategory::Window);
+
+        // Right arrow on Default Window Size steps preset and requests resize.
+        let step = palette.handle_key(
+            &Key::Named(NamedKey::ArrowRight),
+            None,
+            ModifiersState::empty(),
+            &mut settings,
+            &fonts,
+        );
+        assert!(step.settings_changed);
+        assert!(step.save_settings);
+        assert_eq!(step.window_command, Some(WindowCommand::ResizeToDefault));
+        assert_eq!((settings.window_width, settings.window_height), (960, 640));
+
+        // Enter opens WindowSizePicker; select 1280 x 720 and commit.
+        palette.handle_key(
+            &Key::Named(NamedKey::Enter),
+            None,
+            ModifiersState::empty(),
+            &mut settings,
+            &fonts,
+        );
+        assert!(matches!(
+            palette.view(),
+            PaletteView::WindowSizePicker { .. }
+        ));
+        palette.handle_key(
+            &Key::Character("1280".into()),
+            Some("1280"),
+            ModifiersState::empty(),
+            &mut settings,
+            &fonts,
+        );
+        let commit = palette.handle_key(
+            &Key::Named(NamedKey::Enter),
+            None,
+            ModifiersState::empty(),
+            &mut settings,
+            &fonts,
+        );
+        assert!(commit.save_settings);
+        assert_eq!(commit.window_command, Some(WindowCommand::ResizeToDefault));
+        assert_eq!((settings.window_width, settings.window_height), (1280, 720));
+
+        // Adjust width in Root via Left arrow.
+        palette.handle_key(
+            &Key::Named(NamedKey::ArrowDown),
+            None,
+            ModifiersState::empty(),
+            &mut settings,
+            &fonts,
+        );
+        let width_step = palette.handle_key(
+            &Key::Named(NamedKey::ArrowLeft),
+            None,
+            ModifiersState::empty(),
+            &mut settings,
+            &fonts,
+        );
+        assert_eq!(
+            width_step.window_command,
+            Some(WindowCommand::ResizeToDefault)
+        );
+        assert_eq!(settings.window_width, 1240);
+
+        // Trigger Use Current Window Size and Reset Default Window Size.
+        palette.handle_key(
+            &Key::Named(NamedKey::ArrowDown),
+            None,
+            ModifiersState::empty(),
+            &mut settings,
+            &fonts,
+        );
+        palette.handle_key(
+            &Key::Named(NamedKey::ArrowDown),
+            None,
+            ModifiersState::empty(),
+            &mut settings,
+            &fonts,
+        );
+        let use_current = palette.handle_key(
+            &Key::Named(NamedKey::Enter),
+            None,
+            ModifiersState::empty(),
+            &mut settings,
+            &fonts,
+        );
+        assert_eq!(
+            use_current.window_command,
+            Some(WindowCommand::UseCurrentSize)
+        );
+
+        palette.handle_key(
+            &Key::Named(NamedKey::ArrowDown),
+            None,
+            ModifiersState::empty(),
+            &mut settings,
+            &fonts,
+        );
+        palette.handle_key(
+            &Key::Named(NamedKey::ArrowDown),
+            None,
+            ModifiersState::empty(),
+            &mut settings,
+            &fonts,
+        );
+        let reset = palette.handle_key(
+            &Key::Named(NamedKey::Enter),
+            None,
+            ModifiersState::empty(),
+            &mut settings,
+            &fonts,
+        );
+        assert_eq!(reset.window_command, Some(WindowCommand::ResizeToDefault));
+        assert_eq!(
+            (settings.window_width, settings.window_height),
+            (DEFAULT_WINDOW_WIDTH, DEFAULT_WINDOW_HEIGHT)
+        );
     }
 }

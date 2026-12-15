@@ -12,6 +12,22 @@ pub const MAX_FONT_SIZE: u32 = 36;
 pub const DEFAULT_FONT_SIZE: u32 = 20;
 pub const MIN_SCROLL_SPEED: u32 = 1;
 pub const MAX_SCROLL_SPEED: u32 = 10;
+pub const DEFAULT_WINDOW_WIDTH: u32 = 800;
+pub const DEFAULT_WINDOW_HEIGHT: u32 = 600;
+pub const MIN_WINDOW_WIDTH: u32 = 400;
+pub const MAX_WINDOW_WIDTH: u32 = 3840;
+pub const MIN_WINDOW_HEIGHT: u32 = 300;
+pub const MAX_WINDOW_HEIGHT: u32 = 2160;
+pub const WINDOW_SIZE_PRESETS: &[(u32, u32)] = &[
+    (640, 480),
+    (800, 600),
+    (960, 640),
+    (1024, 720),
+    (1200, 800),
+    (1280, 720),
+    (1440, 900),
+    (1600, 1000),
+];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Theme {
@@ -243,6 +259,8 @@ pub struct Settings {
     pub scroll_on_output: bool,
     pub scroll_on_input: bool,
     pub show_scrollbar: bool,
+    pub window_width: u32,
+    pub window_height: u32,
 }
 
 impl Default for Settings {
@@ -258,6 +276,8 @@ impl Default for Settings {
             scroll_on_output: false,
             scroll_on_input: true,
             show_scrollbar: true,
+            window_width: DEFAULT_WINDOW_WIDTH,
+            window_height: DEFAULT_WINDOW_HEIGHT,
         }
     }
 }
@@ -314,6 +334,47 @@ impl Settings {
             .scroll_speed
             .saturating_add_signed(delta)
             .clamp(MIN_SCROLL_SPEED, MAX_SCROLL_SPEED);
+    }
+
+    pub fn step_window_size_preset(&mut self, delta: isize) {
+        let current = (self.window_width, self.window_height);
+        let idx = WINDOW_SIZE_PRESETS
+            .iter()
+            .position(|&preset| preset == current)
+            .unwrap_or_else(|| {
+                WINDOW_SIZE_PRESETS
+                    .iter()
+                    .position(|&(w, h)| w > current.0 || (w == current.0 && h > current.1))
+                    .unwrap_or(WINDOW_SIZE_PRESETS.len() - 1)
+            }) as isize;
+        let next = (idx + delta).rem_euclid(WINDOW_SIZE_PRESETS.len() as isize) as usize;
+        let (w, h) = WINDOW_SIZE_PRESETS[next];
+        self.window_width = w;
+        self.window_height = h;
+    }
+
+    pub fn step_window_width(&mut self, delta: i32) {
+        self.window_width = self
+            .window_width
+            .saturating_add_signed(delta)
+            .clamp(MIN_WINDOW_WIDTH, MAX_WINDOW_WIDTH);
+    }
+
+    pub fn step_window_height(&mut self, delta: i32) {
+        self.window_height = self
+            .window_height
+            .saturating_add_signed(delta)
+            .clamp(MIN_WINDOW_HEIGHT, MAX_WINDOW_HEIGHT);
+    }
+
+    pub fn set_window_size(&mut self, width: u32, height: u32) {
+        self.window_width = width.clamp(MIN_WINDOW_WIDTH, MAX_WINDOW_WIDTH);
+        self.window_height = height.clamp(MIN_WINDOW_HEIGHT, MAX_WINDOW_HEIGHT);
+    }
+
+    pub fn reset_window_size(&mut self) {
+        self.window_width = DEFAULT_WINDOW_WIDTH;
+        self.window_height = DEFAULT_WINDOW_HEIGHT;
     }
 
     pub fn parse(text: &str, fonts: &[FontOption]) -> Self {
@@ -385,6 +446,16 @@ impl Settings {
                         settings.show_scrollbar = flag;
                     }
                 }
+                "window_width" => {
+                    if let Ok(width) = value.parse::<u32>() {
+                        settings.window_width = width.clamp(MIN_WINDOW_WIDTH, MAX_WINDOW_WIDTH);
+                    }
+                }
+                "window_height" => {
+                    if let Ok(height) = value.parse::<u32>() {
+                        settings.window_height = height.clamp(MIN_WINDOW_HEIGHT, MAX_WINDOW_HEIGHT);
+                    }
+                }
                 _ => {}
             }
         }
@@ -393,7 +464,7 @@ impl Settings {
 
     pub fn serialize(&self) -> String {
         format!(
-            "theme={}\ncorner_radius={}\nfont_family={}\nfont_size={}\nline_height_percent={}\nscrollback_limit={}\nscroll_speed={}\nscroll_on_output={}\nscroll_on_input={}\nshow_scrollbar={}\n",
+            "theme={}\ncorner_radius={}\nfont_family={}\nfont_size={}\nline_height_percent={}\nscrollback_limit={}\nscroll_speed={}\nscroll_on_output={}\nscroll_on_input={}\nshow_scrollbar={}\nwindow_width={}\nwindow_height={}\n",
             self.theme().id,
             self.corner_radius,
             self.font_family,
@@ -404,6 +475,8 @@ impl Settings {
             self.scroll_on_output,
             self.scroll_on_input,
             self.show_scrollbar,
+            self.window_width,
+            self.window_height,
         )
     }
 
@@ -654,6 +727,8 @@ mod tests {
             scroll_on_output: true,
             scroll_on_input: false,
             show_scrollbar: false,
+            window_width: 1280,
+            window_height: 720,
         };
 
         let serialized = settings.serialize();
@@ -676,7 +751,9 @@ mod tests {
             line_height_percent=500\n\
             scrollback_limit=9999999\n\
             scroll_speed=0\n\
-            scroll_on_output=not-a-bool\n";
+            scroll_on_output=not-a-bool\n\
+            window_width=100\n\
+            window_height=99999\n";
         let parsed = Settings::parse(input, &fonts);
 
         assert_eq!(parsed.theme_index, 0);
@@ -687,6 +764,8 @@ mod tests {
         assert_eq!(parsed.scrollback_limit, 100_000);
         assert_eq!(parsed.scroll_speed, MIN_SCROLL_SPEED);
         assert!(!parsed.scroll_on_output);
+        assert_eq!(parsed.window_width, MIN_WINDOW_WIDTH);
+        assert_eq!(parsed.window_height, MAX_WINDOW_HEIGHT);
     }
 
     #[test]
@@ -744,6 +823,18 @@ mod tests {
         assert_eq!(settings.font_family, "Hack");
         settings.step_font_family(&fonts, -1);
         assert_eq!(settings.font_family, BUNDLED_FONT_NAME);
+
+        settings.step_window_size_preset(1);
+        assert_eq!((settings.window_width, settings.window_height), (960, 640));
+        settings.step_window_width(40);
+        assert_eq!(settings.window_width, 1000);
+        settings.step_window_height(-40);
+        assert_eq!(settings.window_height, 600);
+        settings.reset_window_size();
+        assert_eq!(
+            (settings.window_width, settings.window_height),
+            (DEFAULT_WINDOW_WIDTH, DEFAULT_WINDOW_HEIGHT)
+        );
     }
 
     #[test]
