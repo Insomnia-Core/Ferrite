@@ -17,6 +17,7 @@ use crate::window_chrome::{
 
 const UI_ICON_SIZE: f32 = 20.0;
 const CONTROLS_FADE_HEIGHT: u32 = 20;
+const CONTROLS_CORNER_RADIUS: f32 = 12.0;
 const UI_TEXT_SIZE: f32 = 14.0;
 const UI_SMALL_SIZE: f32 = 12.0;
 
@@ -312,16 +313,24 @@ impl Renderer {
         if opacity > 0.01 {
             let left = WindowChrome::controls_left(ctx.size) as usize;
             let width = (ctx.size.width as usize).saturating_sub(left);
-            let mut canvas = Canvas {
-                pixels,
-                width: pixel_width,
-                height: pixel_height,
-            };
-            for y in 0..=CONTROLS_HEIGHT + CONTROLS_FADE_HEIGHT {
-                let fade_row = y.saturating_sub(CONTROLS_HEIGHT);
-                let coverage = 1.0 - fade_row as f32 / CONTROLS_FADE_HEIGHT as f32;
-                let alpha = (255.0 * opacity * coverage).round() as u8;
-                canvas.fill_rect_alpha(left, y as usize, width, 1, theme.bg, alpha);
+            let height = (CONTROLS_HEIGHT + CONTROLS_FADE_HEIGHT + 1) as usize;
+            let radius = CONTROLS_CORNER_RADIUS.min(width as f32 / 2.0);
+            for y in 0..height.min(pixel_height) {
+                let fade_row = y.saturating_sub(CONTROLS_HEIGHT as usize);
+                let gradient = 1.0 - fade_row as f32 / CONTROLS_FADE_HEIGHT as f32;
+                for x in left..(left + width).min(pixel_width) {
+                    let distance = sd_rounded_box(
+                        (x - left) as f32 + 0.5,
+                        y as f32 + 0.5,
+                        width as f32,
+                        height as f32,
+                        radius,
+                    );
+                    let coverage = (0.5 - distance).clamp(0.0, 1.0);
+                    let alpha = (255.0 * opacity * gradient * coverage).round() as u8;
+                    let pixel = &mut pixels[y * pixel_width + x];
+                    *pixel = blend(theme.bg, *pixel, alpha);
+                }
             }
 
             let hovered = ctx.chrome.hovered_button(ctx.size, ctx.now);
@@ -1667,7 +1676,7 @@ mod tests {
         );
         assert_eq!(
             sample(
-                panel_left,
+                panel_left + CONTROLS_CORNER_RADIUS as usize,
                 (CONTROLS_HEIGHT + CONTROLS_FADE_HEIGHT / 2) as usize
             ),
             blend(theme.bg, opaque(theme.ansi[4]), 128)
@@ -1677,6 +1686,12 @@ mod tests {
                 panel_left,
                 (CONTROLS_HEIGHT + CONTROLS_FADE_HEIGHT) as usize
             ),
+            opaque(theme.ansi[4])
+        );
+        let near_bottom = (CONTROLS_HEIGHT + CONTROLS_FADE_HEIGHT - 5) as usize;
+        assert_eq!(sample(panel_left, near_bottom), opaque(theme.ansi[4]));
+        assert_ne!(
+            sample(panel_left + CONTROLS_CORNER_RADIUS as usize, near_bottom),
             opaque(theme.ansi[4])
         );
 
