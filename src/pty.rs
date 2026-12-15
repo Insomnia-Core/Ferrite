@@ -40,7 +40,7 @@ impl PtySession {
 
         let mut reader = pair.master.try_clone_reader()?;
         thread::Builder::new()
-            .name("termite-pty-reader".to_owned())
+            .name("ferrite-pty-reader".to_owned())
             .spawn(move || {
                 let mut buffer = [0_u8; 8192];
                 loop {

@@ -1,6 +1,6 @@
-# Termite
+# Ferrite
 
-Termite is a small Rust-based graphical terminal emulator.
+Ferrite is a small Rust-based graphical terminal emulator.
 
 ## Features
 
@@ -22,8 +22,8 @@ Termite is a small Rust-based graphical terminal emulator.
   and corner radius), Font (family, size, line height), Scrolling (scrollback
   limit, wheel speed, scroll-on-output/input, scrollbar visibility, clear/jump
   actions), and Window (default size presets, width, height, capture current
-  size) settings, persisted to `$XDG_CONFIG_HOME/termite/config` or
-  `~/.config/termite/config`.
+  size) settings, persisted to `$XDG_CONFIG_HOME/ferrite/config` or
+  `~/.config/ferrite/config`.
 - Supports quick font zoom with `Ctrl+=` / `Ctrl+-` / `Ctrl+0`.
 - Supports basic xterm mouse reporting (1000/1002/1003 with SGR 1006).
 

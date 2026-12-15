@@ -49,8 +49,8 @@ pub struct Theme {
 
 pub const THEMES: &[Theme] = &[
     Theme {
-        id: "termite-dark",
-        name: "Termite Dark",
+        id: "ferrite-dark",
+        name: "Ferrite Dark",
         bg: 0x101014,
         fg: 0xd0d0d0,
         cursor: 0xd0d0d0,
@@ -500,12 +500,12 @@ fn step_preset<T: Copy + Ord>(presets: &[T], current: T, delta: isize) -> T {
 
 fn config_path() -> Option<PathBuf> {
     if let Some(dir) = env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
-        return Some(PathBuf::from(dir).join("termite").join("config"));
+        return Some(PathBuf::from(dir).join("ferrite").join("config"));
     }
     env::var_os("HOME").filter(|v| !v.is_empty()).map(|home| {
         PathBuf::from(home)
             .join(".config")
-            .join("termite")
+            .join("ferrite")
             .join("config")
     })
 }
@@ -751,11 +751,11 @@ mod tests {
     #[test]
     fn stepping_helpers_cycle_presets_and_themes() {
         let mut settings = Settings::default();
-        assert_eq!(settings.theme().id, "termite-dark");
+        assert_eq!(settings.theme().id, "ferrite-dark");
         settings.step_theme(1);
         assert_eq!(settings.theme().id, "catppuccin-mocha");
         settings.step_theme(-1);
-        assert_eq!(settings.theme().id, "termite-dark");
+        assert_eq!(settings.theme().id, "ferrite-dark");
         settings.step_theme(-1);
         assert_eq!(settings.theme().id, THEMES.last().unwrap().id);
 

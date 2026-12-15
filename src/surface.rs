@@ -282,7 +282,7 @@ mod wayland {
 
     fn create_memfile() -> Result<File, Box<dyn Error>> {
         let fd = memfd_create(
-            c"termite-shm",
+            c"ferrite-shm",
             MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING,
         )?;
         fcntl_add_seals(&fd, SealFlags::SHRINK | SealFlags::SEAL)?;

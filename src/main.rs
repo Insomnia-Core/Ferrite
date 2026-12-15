@@ -34,7 +34,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build()?;
     let window = Arc::new(
         WindowBuilder::new()
-            .with_title("Termite")
+            .with_title("Ferrite")
             .with_decorations(false)
             .with_transparent(TRANSPARENT)
             .with_inner_size(Size::Physical(PhysicalSize::new(
