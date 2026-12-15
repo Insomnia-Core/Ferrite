@@ -2,8 +2,8 @@ use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 
 use crate::settings::{
-    FontOption, Settings, CONTENT_PADDING_PRESETS, DEFAULT_WINDOW_HEIGHT, DEFAULT_WINDOW_WIDTH,
-    SCROLLBACK_PRESETS, THEMES, WINDOW_SIZE_PRESETS,
+    discover_shells, FontOption, Settings, ShellOption, CONTENT_PADDING_PRESETS,
+    DEFAULT_WINDOW_HEIGHT, DEFAULT_WINDOW_WIDTH, SCROLLBACK_PRESETS, THEMES, WINDOW_SIZE_PRESETS,
 };
 use crate::window_chrome::CONTENT_TOP;
 
@@ -69,6 +69,9 @@ pub enum PaletteView {
     PaddingPicker {
         original_padding: u32,
     },
+    ShellPicker {
+        original_shell: Option<String>,
+    },
 }
 
 impl PaletteView {
@@ -78,7 +81,9 @@ impl PaletteView {
             Self::ThemePicker { .. } => "Theme >",
             Self::FontFamilyPicker { .. } => "Font >",
             Self::ScrollbackPicker { .. } => "Scrolling >",
-            Self::WindowSizePicker { .. } | Self::PaddingPicker { .. } => "Window >",
+            Self::WindowSizePicker { .. }
+            | Self::PaddingPicker { .. }
+            | Self::ShellPicker { .. } => "Window >",
         }
     }
 
@@ -113,6 +118,7 @@ pub enum PaletteAction {
     ApplyDefaultWindowSize,
     ResetDefaultWindowSize,
     DefaultPadding,
+    DefaultShell,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -155,6 +161,7 @@ enum EntryKind {
     ScrollbackOption(usize),
     WindowSizeOption(u32, u32),
     PaddingOption(u32),
+    ShellOption(usize),
 }
 
 struct RootSpec {
@@ -308,6 +315,12 @@ const ROOT_SPECS: &[RootSpec] = &[
         category: PaletteCategory::Window,
         title: "Default Padding",
         keywords: "window default padding margin inset spacing px",
+    },
+    RootSpec {
+        action: PaletteAction::DefaultShell,
+        category: PaletteCategory::Window,
+        title: "Default Shell",
+        keywords: "window terminal default shell bash zsh fish sh command profile",
     },
 ];
 
@@ -479,6 +492,7 @@ pub struct CommandPalette {
     list_scroll: usize,
     hovered_row: Option<usize>,
     hovered_tab: Option<PaletteCategory>,
+    shells: Vec<ShellOption>,
 }
 
 impl Default for CommandPalette {
@@ -489,6 +503,10 @@ impl Default for CommandPalette {
 
 impl CommandPalette {
     pub fn new() -> Self {
+        Self::with_shells(discover_shells())
+    }
+
+    pub fn with_shells(shells: Vec<ShellOption>) -> Self {
         Self {
             open: false,
             view: PaletteView::Root,
@@ -498,6 +516,7 @@ impl CommandPalette {
             list_scroll: 0,
             hovered_row: None,
             hovered_tab: None,
+            shells,
         }
     }
 
@@ -881,6 +900,14 @@ impl CommandPalette {
                     false
                 }
             }
+            PaletteView::ShellPicker { original_shell } => {
+                if settings.default_shell != *original_shell {
+                    settings.default_shell = original_shell.clone();
+                    true
+                } else {
+                    false
+                }
+            }
         }
     }
 
@@ -920,6 +947,7 @@ impl CommandPalette {
             }
             EntryKind::ScrollbackOption(_)
             | EntryKind::WindowSizeOption(_, _)
+            | EntryKind::ShellOption(_)
             | EntryKind::Root(_) => false,
         }
     }
@@ -1005,6 +1033,11 @@ impl CommandPalette {
             PaletteAction::DefaultPadding => {
                 settings.step_content_padding(delta);
                 true
+            }
+            PaletteAction::DefaultShell => {
+                let prev = settings.default_shell.clone();
+                settings.step_default_shell(&self.shells, delta);
+                settings.default_shell != prev
             }
             PaletteAction::IncreaseFontSize
             | PaletteAction::DecreaseFontSize
@@ -1287,6 +1320,24 @@ impl CommandPalette {
                     ..Default::default()
                 }
             }
+            EntryKind::Root(PaletteAction::DefaultShell) => {
+                self.view = PaletteView::ShellPicker {
+                    original_shell: settings.default_shell.clone(),
+                };
+                self.query.clear();
+                self.selected = self
+                    .shells
+                    .iter()
+                    .position(|shell| shell.path == settings.default_shell)
+                    .unwrap_or(0);
+                self.list_scroll = 0;
+                self.ensure_selected_visible();
+                self.hovered_row = None;
+                PaletteOutcome {
+                    needs_redraw: true,
+                    ..Default::default()
+                }
+            }
             EntryKind::ThemeOption(idx) => {
                 settings.theme_index = idx;
                 self.view = PaletteView::Root;
@@ -1348,6 +1399,21 @@ impl CommandPalette {
             }
             EntryKind::PaddingOption(padding) => {
                 settings.set_content_padding(padding);
+                self.view = PaletteView::Root;
+                self.query.clear();
+                self.selected = 0;
+                self.list_scroll = 0;
+                self.hovered_row = None;
+                PaletteOutcome {
+                    settings_changed: true,
+                    save_settings: true,
+                    needs_redraw: true,
+                    ..Default::default()
+                }
+            }
+            EntryKind::ShellOption(idx) => {
+                let chosen = self.shells.get(idx).and_then(|s| s.path.clone());
+                settings.set_default_shell(chosen);
                 self.view = PaletteView::Root;
                 self.query.clear();
                 self.selected = 0;
@@ -1528,6 +1594,33 @@ impl CommandPalette {
                     ))
                 })
                 .collect(),
+            PaletteView::ShellPicker { .. } => self
+                .shells
+                .iter()
+                .enumerate()
+                .filter_map(|(idx, shell)| {
+                    let path_label = shell.path.as_deref().unwrap_or("system default");
+                    if !matches_query(&self.query, &[&shell.name, path_label, "shell terminal"]) {
+                        return None;
+                    }
+                    let active = settings.default_shell == shell.path;
+                    Some((
+                        EntryKind::ShellOption(idx),
+                        PaletteRow {
+                            category: PaletteCategory::Window,
+                            title: shell.name.clone(),
+                            value: Some(if active {
+                                "Active".to_owned()
+                            } else {
+                                shell.path.clone().unwrap_or_else(|| "$SHELL".to_owned())
+                            }),
+                            adjustable: false,
+                            active,
+                            swatches: None,
+                        },
+                    ))
+                })
+                .collect(),
         }
     }
 }
@@ -1578,6 +1671,7 @@ fn root_action_value(action: PaletteAction, settings: &Settings) -> (Option<Stri
             false,
         ),
         PaletteAction::DefaultPadding => (Some(format!("{} px", settings.content_padding)), true),
+        PaletteAction::DefaultShell => (Some(settings.default_shell_label()), true),
     }
 }
 
@@ -2239,6 +2333,115 @@ mod tests {
         assert!(commit.settings_changed);
         assert!(commit.save_settings);
         assert_eq!(settings.content_padding, 16);
+        assert!(palette.view().is_root());
+    }
+
+    #[test]
+    fn default_shell_cycles_and_picks_shells_without_mutating_until_commit() {
+        let shells = vec![
+            ShellOption::system_default(),
+            ShellOption {
+                name: "bash".to_owned(),
+                path: Some("/bin/bash".to_owned()),
+            },
+            ShellOption {
+                name: "zsh".to_owned(),
+                path: Some("/usr/bin/zsh".to_owned()),
+            },
+        ];
+        let mut palette = CommandPalette::with_shells(shells);
+        let mut settings = Settings::default();
+        let fonts = test_fonts();
+        palette.open();
+
+        // Filter to Default Shell.
+        palette.handle_key(
+            &Key::Character("shell".into()),
+            Some("shell"),
+            ModifiersState::empty(),
+            &mut settings,
+            &fonts,
+        );
+        let filtered = palette.rows(&settings, &fonts);
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(filtered[0].title, "Default Shell");
+        assert_eq!(filtered[0].category, PaletteCategory::Window);
+
+        // Right arrow in Root cycles default_shell and saves.
+        let step = palette.handle_key(
+            &Key::Named(NamedKey::ArrowRight),
+            None,
+            ModifiersState::empty(),
+            &mut settings,
+            &fonts,
+        );
+        assert!(step.settings_changed);
+        assert!(step.save_settings);
+        assert_eq!(settings.default_shell.as_deref(), Some("/bin/bash"));
+
+        // Enter opens ShellPicker; moving down does NOT change settings until Enter.
+        palette.handle_key(
+            &Key::Named(NamedKey::Enter),
+            None,
+            ModifiersState::empty(),
+            &mut settings,
+            &fonts,
+        );
+        assert!(matches!(palette.view(), PaletteView::ShellPicker { .. }));
+        let browse = palette.handle_key(
+            &Key::Named(NamedKey::ArrowDown),
+            None,
+            ModifiersState::empty(),
+            &mut settings,
+            &fonts,
+        );
+        assert!(!browse.settings_changed);
+        assert_eq!(settings.default_shell.as_deref(), Some("/bin/bash"));
+
+        // Escape cancels ShellPicker without changing default_shell.
+        let cancel = palette.handle_key(
+            &Key::Named(NamedKey::Escape),
+            None,
+            ModifiersState::empty(),
+            &mut settings,
+            &fonts,
+        );
+        assert!(!cancel.settings_changed);
+        assert_eq!(settings.default_shell.as_deref(), Some("/bin/bash"));
+        assert!(palette.view().is_root());
+
+        // Re-open ShellPicker, filter for zsh, and commit with Enter.
+        palette.handle_key(
+            &Key::Character("shell".into()),
+            Some("shell"),
+            ModifiersState::empty(),
+            &mut settings,
+            &fonts,
+        );
+        palette.handle_key(
+            &Key::Named(NamedKey::Enter),
+            None,
+            ModifiersState::empty(),
+            &mut settings,
+            &fonts,
+        );
+        palette.handle_key(
+            &Key::Character("zsh".into()),
+            Some("zsh"),
+            ModifiersState::empty(),
+            &mut settings,
+            &fonts,
+        );
+        let commit = palette.handle_key(
+            &Key::Named(NamedKey::Enter),
+            None,
+            ModifiersState::empty(),
+            &mut settings,
+            &fonts,
+        );
+        assert!(commit.settings_changed);
+        assert!(commit.save_settings);
+        assert_eq!(settings.default_shell.as_deref(), Some("/usr/bin/zsh"));
         assert!(palette.view().is_root());
     }
 }

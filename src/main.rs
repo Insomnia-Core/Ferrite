@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use palette::{CommandPalette, PaletteOutcome, ScrollCommand, WindowCommand};
 use pty::{PtySession, UserEvent};
 use render::{FrameContext, Renderer};
-use settings::{discover_fonts, FontOption, Settings};
+use settings::{discover_fonts, discover_shells, FontOption, Settings};
 use surface::WindowSurface;
 use terminal::Terminal;
 use window_chrome::{
@@ -50,14 +50,20 @@ fn main() -> Result<(), Box<dyn Error>> {
     renderer.apply_font_settings(&settings, &fonts);
 
     let mut chrome = WindowChrome::new(Instant::now());
-    let mut palette = CommandPalette::new();
+    let shells = discover_shells();
+    let mut palette = CommandPalette::with_shells(shells);
     let proxy = event_loop.create_proxy();
     let initial_size = window.inner_size();
     let (cols, rows) = content_grid(initial_size, renderer.cell_size(), settings.content_padding);
     let mut terminal = Terminal::new(cols, rows);
     terminal.set_scrollback_limit(settings.scrollback_limit);
     terminal.set_scroll_on_output(settings.scroll_on_output);
-    let mut session = PtySession::new(cols as u16, rows as u16, proxy)?;
+    let mut session = PtySession::new(
+        cols as u16,
+        rows as u16,
+        settings.default_shell.as_deref(),
+        proxy,
+    )?;
     let mut modifiers = ModifiersState::empty();
     let mut mouse_buttons = MouseButtons::default();
     let mut scroll_accumulator = 0.0_f64;

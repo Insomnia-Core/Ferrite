@@ -4,6 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 pub const BUNDLED_FONT_NAME: &str = "FiraCode Nerd Font Mono";
+pub const SYSTEM_DEFAULT_SHELL_NAME: &str = "System Default";
 pub const CORNER_RADIUS_PRESETS: &[u32] = &[0, 8, 12, 16, 20];
 pub const LINE_HEIGHT_PRESETS: &[u32] = &[100, 110, 120, 130, 140, 150];
 pub const SCROLLBACK_PRESETS: &[usize] = &[0, 500, 1000, 5000, 10000, 25000, 50000];
@@ -232,6 +233,21 @@ pub struct FontOption {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShellOption {
+    pub name: String,
+    pub path: Option<String>,
+}
+
+impl ShellOption {
+    pub fn system_default() -> Self {
+        Self {
+            name: SYSTEM_DEFAULT_SHELL_NAME.to_owned(),
+            path: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settings {
     pub theme_index: usize,
     pub corner_radius: u32,
@@ -246,6 +262,7 @@ pub struct Settings {
     pub window_width: u32,
     pub window_height: u32,
     pub content_padding: u32,
+    pub default_shell: Option<String>,
 }
 
 impl Default for Settings {
@@ -264,6 +281,7 @@ impl Default for Settings {
             window_width: DEFAULT_WINDOW_WIDTH,
             window_height: DEFAULT_WINDOW_HEIGHT,
             content_padding: DEFAULT_CONTENT_PADDING,
+            default_shell: None,
         }
     }
 }
@@ -371,6 +389,33 @@ impl Settings {
         self.content_padding = padding.clamp(MIN_CONTENT_PADDING, MAX_CONTENT_PADDING);
     }
 
+    pub fn set_default_shell(&mut self, shell: Option<String>) {
+        self.default_shell = shell.map(|s| s.trim().to_owned()).filter(|s| {
+            !s.is_empty()
+                && !s.eq_ignore_ascii_case("default")
+                && !s.eq_ignore_ascii_case(SYSTEM_DEFAULT_SHELL_NAME)
+        });
+    }
+
+    pub fn step_default_shell(&mut self, shells: &[ShellOption], delta: isize) {
+        if shells.is_empty() {
+            return;
+        }
+        let current = shells
+            .iter()
+            .position(|shell| shell.path == self.default_shell)
+            .unwrap_or(0) as isize;
+        let next = (current + delta).rem_euclid(shells.len() as isize) as usize;
+        self.default_shell = shells[next].path.clone();
+    }
+
+    pub fn default_shell_label(&self) -> String {
+        match &self.default_shell {
+            None => SYSTEM_DEFAULT_SHELL_NAME.to_owned(),
+            Some(path) => shell_display_name(path),
+        }
+    }
+
     pub fn parse(text: &str, fonts: &[FontOption]) -> Self {
         let mut settings = Self::default();
         for raw_line in text.lines() {
@@ -455,6 +500,9 @@ impl Settings {
                         settings.set_content_padding(padding);
                     }
                 }
+                "default_shell" => {
+                    settings.set_default_shell(Some(value.to_owned()));
+                }
                 _ => {}
             }
         }
@@ -463,7 +511,7 @@ impl Settings {
 
     pub fn serialize(&self) -> String {
         format!(
-            "theme={}\ncorner_radius={}\nfont_family={}\nfont_size={}\nline_height_percent={}\nscrollback_limit={}\nscroll_speed={}\nscroll_on_output={}\nscroll_on_input={}\nshow_scrollbar={}\nwindow_width={}\nwindow_height={}\ncontent_padding={}\n",
+            "theme={}\ncorner_radius={}\nfont_family={}\nfont_size={}\nline_height_percent={}\nscrollback_limit={}\nscroll_speed={}\nscroll_on_output={}\nscroll_on_input={}\nshow_scrollbar={}\nwindow_width={}\nwindow_height={}\ncontent_padding={}\ndefault_shell={}\n",
             self.theme().id,
             self.corner_radius,
             self.font_family,
@@ -477,6 +525,7 @@ impl Settings {
             self.window_width,
             self.window_height,
             self.content_padding,
+            self.default_shell.as_deref().unwrap_or(""),
         )
     }
 
@@ -699,6 +748,98 @@ fn format_font_name(stem: &str) -> String {
     out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+fn shell_display_name(path: &str) -> String {
+    Path::new(path)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(path)
+        .to_owned()
+}
+
+fn parse_etc_shells(content: &str) -> Vec<String> {
+    content
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .map(ToOwned::to_owned)
+        .collect()
+}
+
+pub fn discover_shells() -> Vec<ShellOption> {
+    let mut candidates = Vec::new();
+
+    #[cfg(unix)]
+    {
+        if let Ok(etc_shells) = fs::read_to_string("/etc/shells") {
+            candidates.extend(parse_etc_shells(&etc_shells));
+        }
+        if let Some(env_shell) = env::var_os("SHELL").and_then(|s| s.into_string().ok()) {
+            let trimmed = env_shell.trim();
+            if !trimmed.is_empty() {
+                candidates.push(trimmed.to_owned());
+            }
+        }
+        for common in [
+            "/bin/sh",
+            "/bin/bash",
+            "/usr/bin/bash",
+            "/bin/zsh",
+            "/usr/bin/zsh",
+            "/usr/bin/fish",
+            "/bin/fish",
+            "/usr/bin/dash",
+            "/usr/bin/nu",
+            "/usr/bin/pwsh",
+        ] {
+            candidates.push(common.to_owned());
+        }
+    }
+
+    #[cfg(windows)]
+    {
+        if let Some(comspec) = env::var_os("COMSPEC").and_then(|s| s.into_string().ok()) {
+            let trimmed = comspec.trim();
+            if !trimmed.is_empty() {
+                candidates.push(trimmed.to_owned());
+            }
+        }
+        for common in ["cmd.exe", "powershell.exe", "pwsh.exe"] {
+            candidates.push(common.to_owned());
+        }
+    }
+
+    let mut seen: HashSet<(String, PathBuf)> = HashSet::new();
+    let mut discovered = Vec::new();
+    for candidate in candidates {
+        let path = Path::new(&candidate);
+        #[cfg(unix)]
+        if !path.is_file() {
+            continue;
+        }
+        #[cfg(windows)]
+        if !path.is_file() && candidate.contains(['/', '\\']) {
+            continue;
+        }
+        let name = shell_display_name(&candidate);
+        let canonical = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let key = (name.to_ascii_lowercase(), canonical);
+        if seen.insert(key) {
+            discovered.push(ShellOption {
+                name,
+                path: Some(candidate),
+            });
+        }
+    }
+
+    discovered.sort_by_key(|a| a.name.to_lowercase());
+
+    let mut shells = Vec::with_capacity(discovered.len() + 1);
+    shells.push(ShellOption::system_default());
+    shells.extend(discovered);
+    shells
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -730,11 +871,15 @@ mod tests {
             window_width: 1280,
             window_height: 720,
             content_padding: 16,
+            default_shell: Some("/usr/bin/zsh".to_owned()),
         };
 
         let serialized = settings.serialize();
         let reparsed = Settings::parse(&serialized, &fonts);
         assert_eq!(reparsed, settings);
+
+        let default_shell_empty = Settings::parse("default_shell=\n", &fonts);
+        assert_eq!(default_shell_empty.default_shell, None);
     }
 
     #[test]
@@ -848,6 +993,30 @@ mod tests {
         assert_eq!(settings.content_padding, 32);
         settings.set_content_padding(100);
         assert_eq!(settings.content_padding, MAX_CONTENT_PADDING);
+
+        let shells = vec![
+            ShellOption::system_default(),
+            ShellOption {
+                name: "bash".to_owned(),
+                path: Some("/bin/bash".to_owned()),
+            },
+            ShellOption {
+                name: "zsh".to_owned(),
+                path: Some("/usr/bin/zsh".to_owned()),
+            },
+        ];
+        assert_eq!(settings.default_shell_label(), SYSTEM_DEFAULT_SHELL_NAME);
+        settings.step_default_shell(&shells, 1);
+        assert_eq!(settings.default_shell.as_deref(), Some("/bin/bash"));
+        assert_eq!(settings.default_shell_label(), "bash");
+        settings.step_default_shell(&shells, 1);
+        assert_eq!(settings.default_shell.as_deref(), Some("/usr/bin/zsh"));
+        assert_eq!(settings.default_shell_label(), "zsh");
+        settings.step_default_shell(&shells, 1);
+        assert_eq!(settings.default_shell, None);
+        assert_eq!(settings.default_shell_label(), SYSTEM_DEFAULT_SHELL_NAME);
+        settings.step_default_shell(&shells, -1);
+        assert_eq!(settings.default_shell.as_deref(), Some("/usr/bin/zsh"));
     }
 
     #[test]
@@ -860,5 +1029,15 @@ mod tests {
         assert_eq!(format_font_name("IBMPlexMono-Regular"), "IBM Plex Mono");
         assert_eq!(format_font_name("Hack-Regular"), "Hack");
         assert_eq!(format_font_name("UbuntuMono[wght]"), "Ubuntu Mono");
+    }
+
+    #[test]
+    fn discover_shells_includes_system_default_first_and_parses_etc_shells() {
+        let parsed = parse_etc_shells("# comment\n  \n/bin/sh\n/usr/bin/zsh \n");
+        assert_eq!(parsed, vec!["/bin/sh", "/usr/bin/zsh"]);
+
+        let shells = discover_shells();
+        assert!(!shells.is_empty());
+        assert_eq!(shells[0], ShellOption::system_default());
     }
 }

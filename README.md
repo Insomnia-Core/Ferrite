@@ -4,7 +4,8 @@ Ferrite is a small Rust-based graphical terminal emulator.
 
 ## Features
 
-- Opens the shell from `$SHELL` (or `/bin/sh`) inside a pseudo-terminal.
+- Opens the configured default shell (or falls back to `$SHELL` / `/bin/sh`)
+  inside a pseudo-terminal.
 - Accepts text, common control keys, arrow/navigation keys, `Ctrl+Arrow`
   word-by-word navigation, and `Alt+Backspace` / `Alt+Delete` word deletion.
 - Renders ANSI/VT-style text with bundled FiraCode Nerd Font Mono (default
@@ -22,8 +23,8 @@ Ferrite is a small Rust-based graphical terminal emulator.
   and corner radius), Font (family, size, line height), Scrolling (scrollback
   limit, wheel speed, scroll-on-output/input, scrollbar visibility, clear/jump
   actions), and Window (default size presets, width, height, capture current
-  size, default padding) settings, persisted to `$XDG_CONFIG_HOME/ferrite/config`
-  or `~/.config/ferrite/config`.
+  size, default padding, default shell) settings, persisted to
+  `$XDG_CONFIG_HOME/ferrite/config` or `~/.config/ferrite/config`.
 - Supports quick font zoom with `Ctrl+=` / `Ctrl+-` / `Ctrl+0`.
 - Supports basic xterm mouse reporting (1000/1002/1003 with SGR 1006).
 
@@ -42,4 +43,5 @@ The bundled FiraCode Nerd Font is distributed under the SIL Open Font License
 cargo run
 ```
 
-The shell is selected from `$SHELL`, falling back to `/bin/sh`.
+The default shell can be set in settings / the Command Palette, falling back
+to `$SHELL` or `/bin/sh`.

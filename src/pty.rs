@@ -1,5 +1,6 @@
 use std::env;
 use std::io::{Read, Write};
+use std::path::Path;
 use std::thread;
 
 use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
@@ -16,10 +17,25 @@ pub struct PtySession {
     child: Box<dyn Child + Send + Sync>,
 }
 
+pub fn resolve_shell(configured_shell: Option<&str>) -> String {
+    if let Some(trimmed) = configured_shell.map(str::trim).filter(|s| !s.is_empty()) {
+        if !trimmed.contains(['/', '\\']) || Path::new(trimmed).is_file() {
+            return trimmed.to_owned();
+        }
+        eprintln!("Configured default_shell '{trimmed}' not found, falling back to $SHELL");
+    }
+    env::var("SHELL")
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "/bin/sh".to_owned())
+}
+
 impl PtySession {
     pub fn new(
         cols: u16,
         rows: u16,
+        configured_shell: Option<&str>,
         proxy: EventLoopProxy<UserEvent>,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         let system = native_pty_system();
@@ -30,10 +46,11 @@ impl PtySession {
             pixel_height: rows.saturating_mul(8),
         })?;
 
-        let shell = env::var_os("SHELL").unwrap_or_else(|| "/bin/sh".into());
-        let mut command = CommandBuilder::new(shell);
+        let shell = resolve_shell(configured_shell);
+        let mut command = CommandBuilder::new(&shell);
         command.env("TERM", "xterm-256color");
         command.env("COLORTERM", "truecolor");
+        command.env("SHELL", &shell);
 
         let child = pair.slave.spawn_command(command)?;
         drop(pair.slave);
@@ -94,5 +111,22 @@ impl Drop for PtySession {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_shell_uses_existing_configured_shell_and_falls_back_cleanly() {
+        let fallback = resolve_shell(None);
+        assert!(!fallback.is_empty());
+        assert_eq!(resolve_shell(Some("   ")), fallback);
+        assert_eq!(resolve_shell(Some("/definitely/missing/shell")), fallback);
+        assert_eq!(resolve_shell(Some("zsh")), "zsh");
+
+        #[cfg(unix)]
+        assert_eq!(resolve_shell(Some("/bin/sh")), "/bin/sh");
     }
 }
