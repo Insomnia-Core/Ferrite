@@ -7,6 +7,8 @@ mod surface;
 mod terminal;
 mod window_chrome;
 
+const TERMINAL_DOUBLE_CLICK_MS: u64 = 450;
+
 use std::error::Error;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -78,6 +80,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut mouse_buttons = MouseButtons::default();
     let mut selection = TextSelection::default();
     let mut clipboard = arboard::Clipboard::new().ok();
+    let mut last_terminal_click: Option<(Instant, CellPosition)> = None;
     if clipboard.is_none() {
         eprintln!("Could not initialize the system clipboard");
     }
@@ -115,6 +118,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                         let (cols, rows) = content_grid(size, renderer.cell_size());
                         terminal.resize(cols, rows);
                         selection.clear();
+                        last_terminal_click = None;
                         if let Err(error) = session.resize(cols as u16, rows as u16, size) {
                             eprintln!("Could not resize PTY: {error}");
                         }
@@ -143,6 +147,9 @@ fn main() -> Result<(), Box<dyn Error>> {
                             renderer.cell_size(),
                             &terminal,
                         ));
+                        if selection.has_moved() {
+                            last_terminal_click = None;
+                        }
                     }
 
                     chrome.update_manual_resize(position, &window);
@@ -367,6 +374,21 @@ fn main() -> Result<(), Box<dyn Error>> {
                             if let Some(cell) =
                                 terminal_selection_cell(position, renderer.cell_size(), &terminal)
                             {
+                                let is_double_click = last_terminal_click.take().is_some_and(
+                                    |(previous_time, previous_cell)| {
+                                        previous_cell == cell
+                                            && now.duration_since(previous_time)
+                                                <= Duration::from_millis(TERMINAL_DOUBLE_CLICK_MS)
+                                    },
+                                );
+                                if is_double_click {
+                                    if let Some(word) = terminal.word_range_at(cell) {
+                                        selection.select(word);
+                                        window.request_redraw();
+                                        return;
+                                    }
+                                }
+                                last_terminal_click = Some((now, cell));
                                 selection.begin(cell);
                                 window.request_redraw();
                                 return;
@@ -473,6 +495,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                 WindowEvent::KeyboardInput { event, .. }
                     if event.state == ElementState::Pressed =>
                 {
+                    last_terminal_click = None;
                     let key_no_mod = event.key_without_modifiers();
                     if is_fullscreen_shortcut(&event.logical_key, modifiers) {
                         if window.fullscreen().is_some() {

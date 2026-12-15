@@ -60,8 +60,19 @@ impl TextSelection {
         self.dragging = false;
     }
 
+    pub fn select(&mut self, range: SelectionRange) {
+        self.anchor = Some(range.start);
+        self.extent = Some(range.end);
+        self.has_extent = true;
+        self.dragging = false;
+    }
+
     pub fn is_dragging(&self) -> bool {
         self.dragging
+    }
+
+    pub fn has_moved(&self) -> bool {
+        self.anchor != self.extent
     }
 
     pub fn range(&self) -> Option<SelectionRange> {

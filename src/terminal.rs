@@ -206,6 +206,41 @@ impl Terminal {
 
         output
     }
+
+    pub fn word_range_at(
+        &self,
+        position: crate::selection::CellPosition,
+    ) -> Option<SelectionRange> {
+        if position.col >= self.screen.cols || position.row >= self.screen.rows {
+            return None;
+        }
+        let is_word = |col| {
+            let ch = self.screen.visible_cell(col, position.row).ch;
+            ch.is_alphanumeric() || ch == '_'
+        };
+        if !is_word(position.col) {
+            return None;
+        }
+
+        let mut start_col = position.col;
+        while start_col > 0 && is_word(start_col - 1) {
+            start_col -= 1;
+        }
+        let mut end_col = position.col;
+        while end_col + 1 < self.screen.cols && is_word(end_col + 1) {
+            end_col += 1;
+        }
+        Some(SelectionRange::new(
+            crate::selection::CellPosition {
+                col: start_col,
+                row: position.row,
+            },
+            crate::selection::CellPosition {
+                col: end_col,
+                row: position.row,
+            },
+        ))
+    }
 }
 
 struct SavedScreen {
@@ -854,6 +889,23 @@ mod tests {
         );
 
         assert_eq!(terminal.selected_text(range), "ello\nworld");
+    }
+
+    #[test]
+    fn word_range_at_selects_alphanumeric_and_underscore_runs() {
+        let mut terminal = Terminal::new(16, 1);
+        terminal.feed(b"one two_test!");
+
+        assert_eq!(
+            terminal.word_range_at(crate::selection::CellPosition { col: 7, row: 0 }),
+            Some(SelectionRange::new(
+                crate::selection::CellPosition { col: 4, row: 0 },
+                crate::selection::CellPosition { col: 11, row: 0 },
+            ))
+        );
+        assert!(terminal
+            .word_range_at(crate::selection::CellPosition { col: 3, row: 0 })
+            .is_none());
     }
 
     #[test]
