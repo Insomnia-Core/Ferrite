@@ -17,6 +17,7 @@ use crate::window_chrome::{
 
 const UI_ICON_SIZE: f32 = 20.0;
 const CONTROLS_FADE_HEIGHT: u32 = 20;
+const CONTROLS_FADE_WIDTH: usize = 24;
 const CONTROLS_CORNER_RADIUS: f32 = 12.0;
 const UI_TEXT_SIZE: f32 = 14.0;
 const UI_SMALL_SIZE: f32 = 12.0;
@@ -311,14 +312,17 @@ impl Renderer {
 
         let opacity = ctx.chrome.opacity(ctx.now);
         if opacity > 0.01 {
-            let left = WindowChrome::controls_left(ctx.size) as usize;
+            let solid_left = WindowChrome::controls_left(ctx.size) as usize;
+            let left = solid_left.saturating_sub(CONTROLS_FADE_WIDTH);
+            let fade_width = (solid_left - left).max(1) as f32;
             let width = (ctx.size.width as usize).saturating_sub(left);
             let height = (CONTROLS_HEIGHT + CONTROLS_FADE_HEIGHT + 1) as usize;
             let radius = CONTROLS_CORNER_RADIUS.min(width as f32 / 2.0);
             for y in 0..height.min(pixel_height) {
                 let fade_row = y.saturating_sub(CONTROLS_HEIGHT as usize);
-                let gradient = 1.0 - fade_row as f32 / CONTROLS_FADE_HEIGHT as f32;
+                let vertical = 1.0 - fade_row as f32 / CONTROLS_FADE_HEIGHT as f32;
                 for x in left..(left + width).min(pixel_width) {
+                    let horizontal = 1.0 - solid_left.saturating_sub(x) as f32 / fade_width;
                     let distance = sd_rounded_box(
                         (x - left) as f32 + 0.5,
                         y as f32 + 0.5,
@@ -327,7 +331,7 @@ impl Renderer {
                         radius,
                     );
                     let coverage = (0.5 - distance).clamp(0.0, 1.0);
-                    let alpha = (255.0 * opacity * gradient * coverage).round() as u8;
+                    let alpha = (255.0 * opacity * horizontal * vertical * coverage).round() as u8;
                     let pixel = &mut pixels[y * pixel_width + x];
                     *pixel = blend(theme.bg, *pixel, alpha);
                 }
@@ -1616,7 +1620,7 @@ mod tests {
     }
 
     #[test]
-    fn chrome_buttons_overlay_a_vertical_gradient_and_change_color_on_hover() {
+    fn chrome_buttons_overlay_two_gradients_and_change_color_on_hover() {
         use std::time::Duration;
         use winit::dpi::PhysicalPosition;
 
@@ -1668,30 +1672,32 @@ mod tests {
         let panel_left = WindowChrome::controls_left(size) as usize;
         let content_top = renderer.cell_size().0 as usize;
         let sample = |x, y| pixels_min[y * w as usize + x];
-        assert_eq!(sample(panel_left - 1, content_top), opaque(theme.ansi[4]));
+        let fade_left = panel_left - CONTROLS_FADE_WIDTH;
+        let horizontal_midpoint = fade_left + CONTROLS_FADE_WIDTH / 2;
+        let vertical_midpoint = (CONTROLS_HEIGHT + CONTROLS_FADE_HEIGHT / 2) as usize;
+        assert_eq!(sample(fade_left, content_top), opaque(theme.ansi[4]));
+        assert_eq!(
+            sample(horizontal_midpoint, content_top),
+            blend(theme.bg, opaque(theme.ansi[4]), 128)
+        );
         assert_eq!(sample(panel_left, content_top), opaque(theme.bg));
         assert_eq!(
             sample(panel_left, CONTROLS_HEIGHT as usize - 1),
             opaque(theme.bg)
         );
         assert_eq!(
-            sample(
-                panel_left + CONTROLS_CORNER_RADIUS as usize,
-                (CONTROLS_HEIGHT + CONTROLS_FADE_HEIGHT / 2) as usize
-            ),
+            sample(panel_left, vertical_midpoint),
             blend(theme.bg, opaque(theme.ansi[4]), 128)
+        );
+        assert_eq!(
+            sample(horizontal_midpoint, vertical_midpoint),
+            blend(theme.bg, opaque(theme.ansi[4]), 64)
         );
         assert_eq!(
             sample(
                 panel_left,
                 (CONTROLS_HEIGHT + CONTROLS_FADE_HEIGHT) as usize
             ),
-            opaque(theme.ansi[4])
-        );
-        let near_bottom = (CONTROLS_HEIGHT + CONTROLS_FADE_HEIGHT - 5) as usize;
-        assert_eq!(sample(panel_left, near_bottom), opaque(theme.ansi[4]));
-        assert_ne!(
-            sample(panel_left + CONTROLS_CORNER_RADIUS as usize, near_bottom),
             opaque(theme.ansi[4])
         );
 
