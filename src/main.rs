@@ -329,43 +329,22 @@ fn main() -> Result<(), Box<dyn Error>> {
                                 )
                                 .is_some()
                                 {
-                                    if let Some(range) = selection.range() {
-                                        let text = terminal.selected_text(range);
-                                        if let Some(clipboard) = clipboard.as_mut() {
-                                            if let Err(error) = clipboard.set_text(text) {
-                                                eprintln!("Could not copy selection: {error}");
-                                            } else {
-                                                selection.clear();
-                                                last_terminal_click = None;
-                                            }
-                                        }
-                                    } else if let Some(clipboard) = clipboard.as_mut() {
-                                        match clipboard.get_text() {
-                                            Ok(text) if !text.is_empty() => {
-                                                if settings.scroll_on_input
-                                                    && terminal.is_scrolled()
-                                                {
-                                                    terminal.scroll_to_bottom();
-                                                }
-                                                let bytes = paste_bytes(
-                                                    &text,
-                                                    terminal.bracketed_paste_enabled(),
-                                                );
-                                                if let Err(error) = session.write(&bytes) {
-                                                    eprintln!(
-                                                        "Could not paste from clipboard: {error}"
-                                                    );
-                                                }
-                                            }
-                                            Ok(_) => {}
-                                            Err(error) => {
-                                                eprintln!(
-                                                    "Could not read system clipboard: {error}"
-                                                );
-                                            }
-                                        }
+                                    let action = if selection.range().is_some() {
+                                        ClipboardAction::Copy
+                                    } else {
+                                        ClipboardAction::Paste
+                                    };
+                                    if apply_clipboard_action(
+                                        action,
+                                        clipboard.as_mut(),
+                                        &mut terminal,
+                                        &mut selection,
+                                        &mut session,
+                                        settings.scroll_on_input,
+                                    ) {
+                                        last_terminal_click = None;
+                                        window.request_redraw();
                                     }
-                                    window.request_redraw();
                                 }
                             }
                         }
@@ -545,6 +524,28 @@ fn main() -> Result<(), Box<dyn Error>> {
                             &mut session,
                             &window,
                         );
+                    } else if let Some(action) =
+                        clipboard_shortcut(&event.logical_key, &key_no_mod, modifiers).filter(
+                            |action| {
+                                // Swallow repeats so holding Ctrl+C after copying doesn't interrupt.
+                                *action == ClipboardAction::Paste
+                                    || selection.range().is_some()
+                                    || event.repeat
+                            },
+                        )
+                    {
+                        if !event.repeat
+                            && apply_clipboard_action(
+                                action,
+                                clipboard.as_mut(),
+                                &mut terminal,
+                                &mut selection,
+                                &mut session,
+                                settings.scroll_on_input,
+                            )
+                        {
+                            window.request_redraw();
+                        }
                     } else if let Some(zoom) =
                         font_zoom_shortcut(&event.logical_key, &key_no_mod, modifiers)
                     {
@@ -720,6 +721,73 @@ fn clamped_selection_cell(
     CellPosition {
         col: col.clamp(0, terminal.cols().saturating_sub(1) as isize) as usize,
         row: row.clamp(0, terminal.rows().saturating_sub(1) as isize) as usize,
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ClipboardAction {
+    Copy,
+    Paste,
+}
+
+fn clipboard_shortcut(
+    key: &Key,
+    key_no_mod: &Key,
+    modifiers: ModifiersState,
+) -> Option<ClipboardAction> {
+    if modifiers != ModifiersState::CONTROL {
+        return None;
+    }
+    match control_byte(key).or_else(|| control_byte(key_no_mod)) {
+        Some(3) => Some(ClipboardAction::Copy),
+        Some(22) => Some(ClipboardAction::Paste),
+        _ => None,
+    }
+}
+
+fn apply_clipboard_action(
+    action: ClipboardAction,
+    clipboard: Option<&mut arboard::Clipboard>,
+    terminal: &mut Terminal,
+    selection: &mut TextSelection,
+    session: &mut PtySession,
+    scroll_on_input: bool,
+) -> bool {
+    let Some(clipboard) = clipboard else {
+        return false;
+    };
+    match action {
+        ClipboardAction::Copy => {
+            let Some(range) = selection.range() else {
+                return false;
+            };
+            if let Err(error) = clipboard.set_text(terminal.selected_text(range)) {
+                eprintln!("Could not copy selection: {error}");
+                return false;
+            }
+            selection.clear();
+            true
+        }
+        ClipboardAction::Paste => {
+            let text = match clipboard.get_text() {
+                Ok(text) if !text.is_empty() => text,
+                Ok(_) | Err(arboard::Error::ContentNotAvailable) => return false,
+                Err(error) => {
+                    eprintln!("Could not read system clipboard: {error}");
+                    return false;
+                }
+            };
+            let bytes = paste_bytes(&text, terminal.bracketed_paste_enabled());
+            if let Err(error) = session.write(&bytes) {
+                eprintln!("Could not paste from clipboard: {error}");
+                return false;
+            }
+            if scroll_on_input && terminal.is_scrolled() {
+                terminal.scroll_to_bottom();
+                return true;
+            }
+            false
+        }
     }
 }
 
@@ -1082,6 +1150,24 @@ fn mouse_report(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clipboard_shortcuts_recognize_plain_control_c_and_v() {
+        let c = Key::Character("c".into());
+        let v = Key::Character("v".into());
+        assert_eq!(
+            clipboard_shortcut(&Key::Character("\x03".into()), &c, ModifiersState::CONTROL),
+            Some(ClipboardAction::Copy)
+        );
+        assert_eq!(
+            clipboard_shortcut(&v, &v, ModifiersState::CONTROL),
+            Some(ClipboardAction::Paste)
+        );
+        assert_eq!(
+            clipboard_shortcut(&c, &c, ModifiersState::CONTROL | ModifiersState::ALT),
+            None
+        );
+    }
 
     #[test]
     fn bracketed_paste_wraps_clipboard_text_only_when_requested() {

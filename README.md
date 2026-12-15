@@ -24,6 +24,8 @@ Ferrite is a small Rust-based graphical terminal emulator.
   click selects a word. Right click copies a selection, or pastes clipboard text
   when nothing is selected. Hold Shift while dragging to select when a terminal
   app captures mouse input.
+- `Ctrl+C` copies selected text and clears the selection. With no selection it
+  sends the usual terminal interrupt. `Ctrl+V` pastes clipboard text.
 - Provides a `Ctrl+Shift+P` Command Palette exposing Theme (9 built-in themes
   and corner radius), Font (family, size, line height), Scrolling (scrollback
   limit, wheel speed, scroll-on-output/input, scrollbar visibility, clear/jump
