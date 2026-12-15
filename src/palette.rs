@@ -568,7 +568,11 @@ impl CommandPalette {
             }
             Key::Named(NamedKey::Backspace) => {
                 if !self.query.is_empty() {
-                    self.query.pop();
+                    if modifiers.alt_key() || modifiers.control_key() {
+                        delete_prev_word(&mut self.query);
+                    } else {
+                        self.query.pop();
+                    }
                     self.selected = 0;
                     self.list_scroll = 0;
                     let preview_changed = self.apply_subpicker_preview(settings, fonts);
@@ -1256,6 +1260,19 @@ fn format_scrollback_limit(limit: usize) -> String {
     }
 }
 
+fn delete_prev_word(text: &mut String) {
+    while text
+        .chars()
+        .next_back()
+        .is_some_and(|ch| !ch.is_alphanumeric())
+    {
+        text.pop();
+    }
+    while text.chars().next_back().is_some_and(char::is_alphanumeric) {
+        text.pop();
+    }
+}
+
 fn on_off(value: bool) -> &'static str {
     if value {
         "On"
@@ -1578,5 +1595,40 @@ mod tests {
         let outside = PhysicalPosition::new(5.0, 5.0);
         palette.handle_click(outside, win, &mut settings, &fonts);
         assert!(!palette.is_open());
+    }
+
+    #[test]
+    fn alt_backspace_deletes_previous_word_in_palette_search() {
+        let mut palette = CommandPalette::new();
+        let mut settings = Settings::default();
+        let fonts = test_fonts();
+        palette.open();
+
+        palette.handle_key(
+            &Key::Character("scroll wheel ".into()),
+            Some("scroll wheel "),
+            ModifiersState::empty(),
+            &mut settings,
+            &fonts,
+        );
+        assert_eq!(palette.query(), "scroll wheel ");
+
+        palette.handle_key(
+            &Key::Named(NamedKey::Backspace),
+            None,
+            ModifiersState::ALT,
+            &mut settings,
+            &fonts,
+        );
+        assert_eq!(palette.query(), "scroll ");
+
+        palette.handle_key(
+            &Key::Named(NamedKey::Backspace),
+            None,
+            ModifiersState::ALT,
+            &mut settings,
+            &fonts,
+        );
+        assert_eq!(palette.query(), "");
     }
 }

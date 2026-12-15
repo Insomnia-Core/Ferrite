@@ -5,7 +5,8 @@ Termite is a small Rust-based graphical terminal emulator.
 ## Features
 
 - Opens the shell from `$SHELL` (or `/bin/sh`) inside a pseudo-terminal.
-- Accepts text, common control keys, and arrow/navigation keys.
+- Accepts text, common control keys, arrow/navigation keys, `Ctrl+Arrow`
+  word-by-word navigation, and `Alt+Backspace` / `Alt+Delete` word deletion.
 - Renders ANSI/VT-style text with bundled FiraCode Nerd Font Mono (default
   20 px) or discovered system monospace fonts, with Powerline and Nerd Font
   fallback glyphs.

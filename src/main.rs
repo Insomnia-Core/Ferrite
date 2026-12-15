@@ -441,9 +441,13 @@ fn main() -> Result<(), Box<dyn Error>> {
                             ScrollAction::Bottom => terminal.scroll_to_bottom(),
                         }
                         window.request_redraw();
-                    } else if let Some(bytes) =
-                        key_bytes(&event.logical_key, event.text.as_deref(), modifiers)
-                    {
+                    } else if let Some(bytes) = key_bytes(
+                        &event.logical_key,
+                        &key_no_mod,
+                        event.text.as_deref(),
+                        modifiers,
+                        terminal.in_alt_screen(),
+                    ) {
                         if settings.scroll_on_input && terminal.is_scrolled() {
                             terminal.scroll_to_bottom();
                             window.request_redraw();
@@ -612,42 +616,153 @@ fn is_fullscreen_shortcut(key: &Key, modifiers: ModifiersState) -> bool {
         && matches!(key, Key::Character(value) if value.eq_ignore_ascii_case("f"))
 }
 
-fn key_bytes(key: &Key, text: Option<&str>, modifiers: ModifiersState) -> Option<Vec<u8>> {
-    let named = match key {
-        Key::Named(NamedKey::Enter) => Some(b"\r".as_slice()),
-        Key::Named(NamedKey::Backspace) => Some(b"\x7f".as_slice()),
-        Key::Named(NamedKey::Tab) => Some(b"\t".as_slice()),
-        Key::Named(NamedKey::Escape) => Some(b"\x1b".as_slice()),
-        Key::Named(NamedKey::ArrowUp) => Some(b"\x1b[A".as_slice()),
-        Key::Named(NamedKey::ArrowDown) => Some(b"\x1b[B".as_slice()),
-        Key::Named(NamedKey::ArrowRight) => Some(b"\x1b[C".as_slice()),
-        Key::Named(NamedKey::ArrowLeft) => Some(b"\x1b[D".as_slice()),
-        Key::Named(NamedKey::Home) => Some(b"\x1b[H".as_slice()),
-        Key::Named(NamedKey::End) => Some(b"\x1b[F".as_slice()),
-        Key::Named(NamedKey::Insert) => Some(b"\x1b[2~".as_slice()),
-        Key::Named(NamedKey::Delete) => Some(b"\x1b[3~".as_slice()),
-        Key::Named(NamedKey::PageUp) => Some(b"\x1b[5~".as_slice()),
-        Key::Named(NamedKey::PageDown) => Some(b"\x1b[6~".as_slice()),
-        _ => None,
+fn xterm_modifier(modifiers: ModifiersState) -> u8 {
+    1 + u8::from(modifiers.shift_key())
+        + u8::from(modifiers.alt_key()) * 2
+        + u8::from(modifiers.control_key()) * 4
+}
+
+fn control_byte(key: &Key) -> Option<u8> {
+    let Key::Character(value) = key else {
+        return None;
     };
-    if let Some(bytes) = named {
-        return Some(bytes.to_vec());
+    let character = value.chars().next()?;
+    let byte = match character.to_ascii_lowercase() {
+        'a'..='z' => (character.to_ascii_lowercase() as u8) - b'a' + 1,
+        '[' => 0x1b,
+        '\\' => 0x1c,
+        ']' => 0x1d,
+        '^' => 0x1e,
+        '_' => 0x1f,
+        '?' => 0x7f,
+        _ => return None,
+    };
+    Some(byte)
+}
+
+fn key_char_str(key: &Key) -> Option<&str> {
+    match key {
+        Key::Character(value) if !value.is_empty() => Some(value.as_str()),
+        _ => None,
+    }
+}
+
+fn key_bytes(
+    key: &Key,
+    key_without_modifiers: &Key,
+    text: Option<&str>,
+    modifiers: ModifiersState,
+    in_alt_screen: bool,
+) -> Option<Vec<u8>> {
+    let mod_code = xterm_modifier(modifiers);
+    match key {
+        Key::Named(NamedKey::Enter) => {
+            return Some(
+                if modifiers.alt_key() && !modifiers.control_key() && !modifiers.super_key() {
+                    b"\x1b\r".to_vec()
+                } else {
+                    b"\r".to_vec()
+                },
+            );
+        }
+        Key::Named(NamedKey::Backspace) => {
+            if modifiers.control_key() && !modifiers.super_key() {
+                return Some(if modifiers.alt_key() {
+                    b"\x1b\x08".to_vec()
+                } else {
+                    b"\x08".to_vec()
+                });
+            }
+            if modifiers.alt_key() && !modifiers.super_key() {
+                return Some(b"\x1b\x7f".to_vec());
+            }
+            return Some(b"\x7f".to_vec());
+        }
+        Key::Named(NamedKey::Delete) => {
+            if modifiers.alt_key()
+                && !modifiers.control_key()
+                && !modifiers.shift_key()
+                && !modifiers.super_key()
+            {
+                return Some(if in_alt_screen {
+                    b"\x1b[3;3~".to_vec()
+                } else {
+                    b"\x1bd".to_vec()
+                });
+            }
+            if mod_code > 1 {
+                return Some(format!("\x1b[3;{mod_code}~").into_bytes());
+            }
+            return Some(b"\x1b[3~".to_vec());
+        }
+        Key::Named(NamedKey::Tab) => {
+            return Some(
+                if modifiers.shift_key()
+                    && !modifiers.control_key()
+                    && !modifiers.alt_key()
+                    && !modifiers.super_key()
+                {
+                    b"\x1b[Z".to_vec()
+                } else {
+                    b"\t".to_vec()
+                },
+            );
+        }
+        Key::Named(NamedKey::Escape) => return Some(b"\x1b".to_vec()),
+        Key::Named(named) => {
+            let csi_final = match named {
+                NamedKey::ArrowUp => Some('A'),
+                NamedKey::ArrowDown => Some('B'),
+                NamedKey::ArrowRight => Some('C'),
+                NamedKey::ArrowLeft => Some('D'),
+                NamedKey::Home => Some('H'),
+                NamedKey::End => Some('F'),
+                _ => None,
+            };
+            if let Some(final_char) = csi_final {
+                return Some(if mod_code == 1 {
+                    vec![0x1b, b'[', final_char as u8]
+                } else {
+                    format!("\x1b[1;{mod_code}{final_char}").into_bytes()
+                });
+            }
+
+            let tilde_code = match named {
+                NamedKey::Insert => Some(2),
+                NamedKey::PageUp => Some(5),
+                NamedKey::PageDown => Some(6),
+                _ => None,
+            };
+            if let Some(code) = tilde_code {
+                return Some(if mod_code == 1 {
+                    format!("\x1b[{code}~").into_bytes()
+                } else {
+                    format!("\x1b[{code};{mod_code}~").into_bytes()
+                });
+            }
+        }
+        _ => {}
     }
 
-    if modifiers.control_key() {
-        if let Key::Character(value) = key {
-            let character = value.chars().next()?;
-            let control = match character.to_ascii_lowercase() {
-                'a'..='z' => (character.to_ascii_lowercase() as u8) - b'a' + 1,
-                '[' => 0x1b,
-                '\\' => 0x1c,
-                ']' => 0x1d,
-                '^' => 0x1e,
-                '_' => 0x1f,
-                '?' => 0x7f,
-                _ => return None,
-            };
-            return Some(vec![control]);
+    if modifiers.control_key() && !modifiers.super_key() {
+        let control = control_byte(key).or_else(|| control_byte(key_without_modifiers))?;
+        return Some(if modifiers.alt_key() {
+            vec![0x1b, control]
+        } else {
+            vec![control]
+        });
+    }
+
+    if modifiers.alt_key() && !modifiers.control_key() && !modifiers.super_key() {
+        if let Some(value) = text
+            .filter(|v| !v.is_empty())
+            .or_else(|| key_char_str(key))
+            .or_else(|| key_char_str(key_without_modifiers))
+        {
+            let mut bytes = Vec::with_capacity(1 + value.len());
+            bytes.push(0x1b);
+            bytes.extend_from_slice(value.as_bytes());
+            return Some(bytes);
         }
     }
 
@@ -764,26 +879,176 @@ mod tests {
         assert_eq!(
             key_bytes(
                 &Key::Character("a".into()),
+                &Key::Character("a".into()),
                 Some("a"),
-                ModifiersState::empty()
+                ModifiersState::empty(),
+                false,
             ),
             Some(b"a".to_vec())
         );
         assert_eq!(
             key_bytes(
                 &Key::Character("c".into()),
+                &Key::Character("c".into()),
                 Some("c"),
-                ModifiersState::CONTROL
+                ModifiersState::CONTROL,
+                false,
             ),
             Some(vec![3])
         );
         assert_eq!(
             key_bytes(
                 &Key::Named(NamedKey::ArrowLeft),
+                &Key::Named(NamedKey::ArrowLeft),
                 None,
-                ModifiersState::empty()
+                ModifiersState::empty(),
+                false,
             ),
             Some(b"\x1b[D".to_vec())
+        );
+    }
+
+    #[test]
+    fn maps_ctrl_arrows_and_alt_word_deletion_keys() {
+        assert_eq!(
+            key_bytes(
+                &Key::Named(NamedKey::ArrowLeft),
+                &Key::Named(NamedKey::ArrowLeft),
+                None,
+                ModifiersState::CONTROL,
+                false,
+            ),
+            Some(b"\x1b[1;5D".to_vec())
+        );
+        assert_eq!(
+            key_bytes(
+                &Key::Named(NamedKey::ArrowRight),
+                &Key::Named(NamedKey::ArrowRight),
+                None,
+                ModifiersState::CONTROL,
+                false,
+            ),
+            Some(b"\x1b[1;5C".to_vec())
+        );
+        assert_eq!(
+            key_bytes(
+                &Key::Named(NamedKey::ArrowUp),
+                &Key::Named(NamedKey::ArrowUp),
+                None,
+                ModifiersState::CONTROL,
+                false,
+            ),
+            Some(b"\x1b[1;5A".to_vec())
+        );
+        assert_eq!(
+            key_bytes(
+                &Key::Named(NamedKey::ArrowDown),
+                &Key::Named(NamedKey::ArrowDown),
+                None,
+                ModifiersState::CONTROL,
+                false,
+            ),
+            Some(b"\x1b[1;5B".to_vec())
+        );
+        assert_eq!(
+            key_bytes(
+                &Key::Named(NamedKey::ArrowLeft),
+                &Key::Named(NamedKey::ArrowLeft),
+                None,
+                ModifiersState::ALT,
+                false,
+            ),
+            Some(b"\x1b[1;3D".to_vec())
+        );
+        assert_eq!(
+            key_bytes(
+                &Key::Named(NamedKey::ArrowRight),
+                &Key::Named(NamedKey::ArrowRight),
+                None,
+                ModifiersState::ALT,
+                false,
+            ),
+            Some(b"\x1b[1;3C".to_vec())
+        );
+        assert_eq!(
+            key_bytes(
+                &Key::Named(NamedKey::Backspace),
+                &Key::Named(NamedKey::Backspace),
+                None,
+                ModifiersState::ALT,
+                false,
+            ),
+            Some(b"\x1b\x7f".to_vec())
+        );
+        assert_eq!(
+            key_bytes(
+                &Key::Named(NamedKey::Backspace),
+                &Key::Named(NamedKey::Backspace),
+                None,
+                ModifiersState::empty(),
+                false,
+            ),
+            Some(b"\x7f".to_vec())
+        );
+        assert_eq!(
+            key_bytes(
+                &Key::Named(NamedKey::Delete),
+                &Key::Named(NamedKey::Delete),
+                None,
+                ModifiersState::ALT,
+                false,
+            ),
+            Some(b"\x1bd".to_vec())
+        );
+        assert_eq!(
+            key_bytes(
+                &Key::Named(NamedKey::Delete),
+                &Key::Named(NamedKey::Delete),
+                None,
+                ModifiersState::ALT,
+                true,
+            ),
+            Some(b"\x1b[3;3~".to_vec())
+        );
+        assert_eq!(
+            key_bytes(
+                &Key::Named(NamedKey::Delete),
+                &Key::Named(NamedKey::Delete),
+                None,
+                ModifiersState::CONTROL,
+                false,
+            ),
+            Some(b"\x1b[3;5~".to_vec())
+        );
+        assert_eq!(
+            key_bytes(
+                &Key::Named(NamedKey::Delete),
+                &Key::Named(NamedKey::Delete),
+                None,
+                ModifiersState::empty(),
+                false,
+            ),
+            Some(b"\x1b[3~".to_vec())
+        );
+        assert_eq!(
+            key_bytes(
+                &Key::Character("b".into()),
+                &Key::Character("b".into()),
+                None,
+                ModifiersState::ALT,
+                false,
+            ),
+            Some(b"\x1bb".to_vec())
+        );
+        assert_eq!(
+            key_bytes(
+                &Key::Named(NamedKey::Tab),
+                &Key::Named(NamedKey::Tab),
+                None,
+                ModifiersState::SHIFT,
+                false,
+            ),
+            Some(b"\x1b[Z".to_vec())
         );
     }
 
