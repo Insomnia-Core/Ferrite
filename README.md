@@ -31,9 +31,11 @@ title bar uses the active terminal theme's background color.
 | --- | --- |
 | Linux (x86_64) | Supported |
 | Windows | In development |
-| macOS | Build a native app bundle from source |
+| macOS (Apple silicon and Intel) | Supported |
 
 ## Installation
+
+The current release is [Ferrite v1.1.0](https://github.com/Insomnia-Core/Ferrite/releases/tag/v1.1.0).
 
 ### Linux
 
@@ -46,36 +48,37 @@ curl -fsSL https://raw.githubusercontent.com/Insomnia-Core/Ferrite/main/scripts/
 Then open **Ferrite** from your applications menu or run `~/.local/bin/ferrite`.
 Running the installer again updates an existing installation.
 
-On the first launch each day, Ferrite checks GitHub for a newer release in
-the background. Choose **Yes** to install it for the next launch or **No**
-to skip it for the day. Ferrite records the local date as `last_update_check`
-in its [configuration file](#configuration).
-
-To run Ferrite without installing it, download `Ferrite-<version>-x86_64.AppImage` from the
+To run Ferrite without installing it, download `Ferrite-1.1.0-x86_64.AppImage` from the
 [latest Ferrite release](https://github.com/Insomnia-Core/Ferrite/releases/latest),
 then make it executable and run it:
 
 ```sh
-chmod +x Ferrite-*-x86_64.AppImage
-./Ferrite-*-x86_64.AppImage
+chmod +x Ferrite-1.1.0-x86_64.AppImage
+./Ferrite-1.1.0-x86_64.AppImage
 ```
 
 Ferrite requires an x86_64 Linux desktop.
 
 ### macOS
 
-With Rust, Cargo, and the Xcode Command Line Tools installed, run this from the
-repository root:
+Install the latest release for your user account. The installer downloads the
+bundle for your Mac, verifies it, and installs it in `~/Applications`:
 
 ```sh
-./scripts/build-macos-app.sh
-open target/macos/Ferrite.app
+curl -fsSL https://raw.githubusercontent.com/Insomnia-Core/Ferrite/main/scripts/install-macos.sh | sh
+open "$HOME/Applications/Ferrite.app"
 ```
 
-The script builds for the installed Rust toolchain's host architecture and ad
-hoc signs the bundle for local use. Drag `Ferrite.app` into Applications to keep
-it there. Ferrite starts your usual shell as a login shell when launched from
-Finder.
+Running the same installer again updates that copy. Ferrite starts your usual
+shell as a login shell when launched from Finder.
+
+### Updates
+
+On Linux and macOS, Ferrite checks GitHub for a newer release on the first
+launch each day. Choose **Yes** to install the update for the next launch or
+**No** to skip it for the day. On macOS, Ferrite updates the app bundle you
+launched; its enclosing folder must be writable by your user. The date of the
+check is stored as `last_update_check` in the [configuration file](#configuration).
 
 ## Features
 
@@ -217,6 +220,16 @@ cargo build --release
 ```
 
 This is useful for Wayland and KDE app-icon matching.
+
+### Build the macOS app from source
+
+```sh
+./scripts/build-macos-app.sh
+open target/macos/Ferrite.app
+```
+
+The script builds for the installed Rust toolchain's host architecture and ad
+hoc signs the app bundle.
 
 ## Contributing
 

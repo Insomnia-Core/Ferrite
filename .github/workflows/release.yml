@@ -1,0 +1,148 @@
+name: Release Ferrite
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ferrite-release
+
+jobs:
+  linux:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    container: almalinux:9
+    steps:
+      - name: Install Linux build dependencies
+        run: |
+          dnf -y --enablerepo=crb install \
+            file gcc gcc-c++ git gzip libxkbcommon-devel pkgconf-pkg-config tar wayland-devel xz
+          curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - uses: actions/checkout@v4
+      - run: cargo test --locked
+      - name: Build and verify the AppImage
+        shell: bash
+        run: |
+          cargo build --release --locked
+          version=$(awk -F'"' '/^version = "/ { print $2; exit }' Cargo.toml)
+          asset="Ferrite-$version-x86_64.AppImage"
+          appdir="$RUNNER_TEMP/Ferrite.AppDir"
+          install -Dm755 target/release/ferrite "$appdir/usr/bin/ferrite"
+          install -Dm644 assets/app-icon.png "$appdir/usr/share/icons/hicolor/256x256/apps/ferrite.png"
+          sed 's/@FERRITE_EXEC@/ferrite/' packaging/ferrite.desktop.in > "$appdir/ferrite.desktop"
+          ln -s usr/bin/ferrite "$appdir/AppRun"
+          ln -s usr/share/icons/hicolor/256x256/apps/ferrite.png "$appdir/ferrite.png"
+          tool="$RUNNER_TEMP/appimagetool"
+          curl -fsSL -o "$tool" \
+            https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage
+          echo "ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0  $tool" | sha256sum -c -
+          chmod +x "$tool"
+          mkdir dist
+          ARCH=x86_64 "$tool" --appimage-extract-and-run "$appdir" "dist/$asset"
+          (
+            cd dist
+            "./$asset" --appimage-extract >/dev/null
+            cmp ../target/release/ferrite squashfs-root/usr/bin/ferrite
+            test -f squashfs-root/ferrite.desktop
+            sha256sum "$asset" > "$asset.sha256"
+          )
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-x86_64
+          path: dist/Ferrite-*
+          if-no-files-found: error
+
+  macos:
+    if: github.ref == 'refs/heads/main'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            arch: aarch64
+            macho_arch: arm64
+          - runner: macos-15-intel
+            arch: x86_64
+            macho_arch: x86_64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test --locked
+      - name: Build and verify the macOS archive
+        env:
+          ARCH: ${{ matrix.arch }}
+          MACHO_ARCH: ${{ matrix.macho_arch }}
+        run: |
+          ./scripts/build-macos-app.sh
+          app=target/macos/Ferrite.app
+          lipo -verify_arch "$MACHO_ARCH" "$app/Contents/MacOS/Ferrite"
+          version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")
+          asset="Ferrite-$version-macos-$ARCH.zip"
+          mkdir dist
+          ditto -c -k --keepParent "$app" "dist/$asset"
+          (cd dist && shasum -a 256 "$asset" > "$asset.sha256")
+      - name: Test fresh install and bundle replacement
+        run: |
+          export FERRITE_TEST_ASSETS="$PWD/dist"
+          export FERRITE_TEST_TAG="v$(awk -F'"' '/^version = "/ { print $2; exit }' Cargo.toml)"
+          test_dir=$(mktemp -d)
+          mkdir "$test_dir/bin" "$test_dir/home"
+          cat > "$test_dir/bin/curl" <<'EOF'
+          #!/bin/sh
+          set -eu
+          while [ "$#" -gt 1 ]; do
+            case $1 in
+              -o) output=$2; shift ;;
+            esac
+            shift
+          done
+          case $1 in
+            */latest) printf 'https://github.com/Insomnia-Core/Ferrite/releases/tag/%s' "$FERRITE_TEST_TAG" ;;
+            *) cp "$FERRITE_TEST_ASSETS/${1##*/}" "$output" ;;
+          esac
+          EOF
+          chmod +x "$test_dir/bin/curl"
+          export PATH="$test_dir/bin:$PATH" HOME="$test_dir/home"
+          cat scripts/install-macos.sh | sh
+          installed="$HOME/Applications/Ferrite.app"
+          codesign --verify --strict "$installed"
+          renamed="$HOME/Applications/Ferrite Test.app"
+          mv "$installed" "$renamed"
+          touch "$renamed/.old-bundle"
+          sh scripts/install-macos.sh "$FERRITE_TEST_TAG" "$renamed"
+          test ! -e "$renamed/.old-bundle"
+          codesign --verify --strict "$renamed"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-${{ matrix.arch }}
+          path: dist/Ferrite-*
+          if-no-files-found: error
+
+  publish:
+    needs: [linux, macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish all three builds as a GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(awk -F'"' '/^version = "/ { print $2; exit }' Cargo.toml)
+          (
+            cd dist
+            sha256sum -c "Ferrite-$version-x86_64.AppImage.sha256"
+            sha256sum -c "Ferrite-$version-macos-aarch64.zip.sha256"
+            sha256sum -c "Ferrite-$version-macos-x86_64.zip.sha256"
+          )
+          gh release create "v$version" dist/Ferrite-* --target "$GITHUB_SHA" \
+            --title "Ferrite v$version" --latest --generate-notes \
+            --notes 'Install on Linux or macOS using the [installation instructions](https://github.com/Insomnia-Core/Ferrite#installation).'

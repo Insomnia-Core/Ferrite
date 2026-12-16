@@ -26,7 +26,16 @@ install -m 644 assets/FiraCode-OFL.txt assets/JetBrainsMono-OFL.txt "$app/Conten
 sed "s/@VERSION@/$version/g" packaging/Info.plist.in > "$app/Contents/Info.plist"
 plutil -lint "$app/Contents/Info.plist"
 
-sips -s format icns assets/app-icon.png --out "$app/Contents/Resources/Ferrite.icns" >/dev/null
+iconset="$stage/Ferrite.iconset"
+mkdir "$iconset"
+for size in 16 32 128 256 512; do
+    sips -z "$size" "$size" assets/app-icon.png \
+        --out "$iconset/icon_${size}x${size}.png" >/dev/null
+    retina=$((size * 2))
+    sips -z "$retina" "$retina" assets/app-icon.png \
+        --out "$iconset/icon_${size}x${size}@2x.png" >/dev/null
+done
+iconutil -c icns "$iconset" -o "$app/Contents/Resources/Ferrite.icns"
 codesign --force --sign - "$app"
 codesign --verify --strict "$app"
 
