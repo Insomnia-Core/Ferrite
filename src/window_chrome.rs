@@ -164,13 +164,7 @@ impl WindowChrome {
         self.fade.is_animating(now)
     }
 
-    pub fn hit_target(
-        &self,
-        size: PhysicalSize<u32>,
-        cell_width: u32,
-        now: Instant,
-        mouse_reporting: bool,
-    ) -> HitTarget {
+    pub fn hit_target(&self, size: PhysicalSize<u32>, cell_width: u32, now: Instant) -> HitTarget {
         let Some(position) = self.pointer else {
             return HitTarget::Content;
         };
@@ -186,10 +180,7 @@ impl WindowChrome {
                 return HitTarget::Button(rect.button);
             }
         }
-        if !mouse_reporting
-            && position.y < f64::from(cell_width)
-            && position.x < f64::from(Self::controls_left(size))
-        {
+        if position.y < f64::from(cell_width) && position.x < f64::from(Self::controls_left(size)) {
             return HitTarget::Drag;
         }
         HitTarget::Content
@@ -200,9 +191,8 @@ impl WindowChrome {
         size: PhysicalSize<u32>,
         cell_width: u32,
         now: Instant,
-        mouse_reporting: bool,
     ) -> CursorIcon {
-        match self.hit_target(size, cell_width, now, mouse_reporting) {
+        match self.hit_target(size, cell_width, now) {
             HitTarget::Resize(direction) => direction.into(),
             HitTarget::Button(_) => CursorIcon::Pointer,
             HitTarget::Drag => CursorIcon::Move,
@@ -520,7 +510,7 @@ mod tests {
             let mut chrome = WindowChrome::new(now);
             chrome.cursor_moved(PhysicalPosition::new(x, y), size(), now);
             assert_eq!(
-                chrome.hit_target(size(), 12, now, false),
+                chrome.hit_target(size(), 12, now),
                 HitTarget::Resize(expected)
             );
         }
@@ -533,15 +523,11 @@ mod tests {
         let now = Instant::now();
         let mut chrome = WindowChrome::new(now);
         chrome.cursor_moved(PhysicalPosition::new(300.0, 10.0), size(), now);
-        assert_eq!(chrome.hit_target(size(), 12, now, false), HitTarget::Drag);
-        assert_eq!(chrome.hit_target(size(), 12, now, true), HitTarget::Content);
+        assert_eq!(chrome.hit_target(size(), 12, now), HitTarget::Drag);
 
         let now = Instant::now();
         chrome.cursor_moved(PhysicalPosition::new(300.0, 12.0), size(), now);
-        assert_eq!(
-            chrome.hit_target(size(), 12, now, false),
-            HitTarget::Content
-        );
+        assert_eq!(chrome.hit_target(size(), 12, now), HitTarget::Content);
     }
 
     #[test]
@@ -554,26 +540,18 @@ mod tests {
             f64::from(rect.y + rect.height / 2),
         );
         chrome.cursor_moved(pointer, size(), now);
-        assert_eq!(
-            chrome.hit_target(size(), 12, now, false),
-            HitTarget::Content
-        );
+        assert_eq!(chrome.hit_target(size(), 12, now), HitTarget::Content);
 
         let visible_at = now + Duration::from_millis(FADE_MS + 1);
         assert_eq!(
-            chrome.hit_target(size(), 12, visible_at, false),
+            chrome.hit_target(size(), 12, visible_at),
             HitTarget::Button(ChromeButton::Minimize)
         );
 
         chrome.cursor_left(visible_at);
         assert!(chrome.opacity(visible_at + Duration::from_millis(FADE_MS + 1)) < 0.01);
         assert_eq!(
-            chrome.hit_target(
-                size(),
-                12,
-                visible_at + Duration::from_millis(FADE_MS + 1),
-                false
-            ),
+            chrome.hit_target(size(), 12, visible_at + Duration::from_millis(FADE_MS + 1)),
             HitTarget::Content
         );
     }

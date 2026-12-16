@@ -103,8 +103,8 @@ perfectly yet.
 | `Ctrl+=` or `Ctrl++` | Make the text bigger |
 | `Ctrl+-` or `Ctrl+_` | Make the text smaller |
 | `Ctrl+0` | Put the text back to its normal size |
-| `Ctrl+C` | Copy selected text, or stop the current command if no text is selected |
-| `Ctrl+V` | Paste |
+| `Ctrl+Shift+C` | Copy selected text |
+| `Ctrl+Shift+V` | Paste |
 | `Shift+PageUp` / `Shift+PageDown` | Scroll up or down a page through earlier output |
 | `Shift+Home` / `Shift+End` | Jump to the oldest output, or back to the newest |
 | `Ctrl+Left` / `Ctrl+Right` | Move the cursor one word at a time |

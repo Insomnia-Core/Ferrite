@@ -93,600 +93,572 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut next_animation_frame = None;
 
     window.request_redraw();
-    event_loop.run(move |event, target| {
-        match event {
-            Event::AboutToWait => {
-                let now = Instant::now();
-                if !palette.is_open()
-                    && !mouse_buttons.any()
-                    && !selection.is_dragging()
-                    && scrollbar_drag.is_none()
-                {
-                    if let Some(dialog) = pending_update.take() {
-                        palette.show_update(dialog);
-                        scrollbar_hovered = false;
-                        window.request_redraw();
-                    }
-                }
-                if next_animation_frame.is_some_and(|deadline| now >= deadline) {
-                    next_animation_frame = None;
+    event_loop.run(move |event, target| match event {
+        Event::AboutToWait => {
+            let now = Instant::now();
+            if !palette.is_open()
+                && !mouse_buttons.any()
+                && !selection.is_dragging()
+                && scrollbar_drag.is_none()
+            {
+                if let Some(dialog) = pending_update.take() {
+                    palette.show_update(dialog);
+                    scrollbar_hovered = false;
                     window.request_redraw();
                 }
-                if chrome.is_animating(now) || palette.is_backdrop_animating(now) {
-                    next_animation_frame.get_or_insert(now + Duration::from_millis(16));
-                }
-                target.set_control_flow(
-                    next_animation_frame.map_or(ControlFlow::Wait, ControlFlow::WaitUntil),
-                );
             }
-            Event::UserEvent(UserEvent::Output(bytes)) => {
-                let replies = terminal.feed(&bytes);
-                if !replies.is_empty() {
-                    if let Err(error) = session.write(&replies) {
-                        eprintln!("Could not send terminal reply to PTY: {error}");
-                    }
-                }
-                if chrome.pointer().is_some() {
-                    window.set_cursor_icon(chrome.cursor_icon(
-                        window.inner_size(),
-                        renderer.cell_size().0,
-                        Instant::now(),
-                        terminal.mouse_modes().enabled(),
-                    ));
-                }
+            if next_animation_frame.is_some_and(|deadline| now >= deadline) {
+                next_animation_frame = None;
                 window.request_redraw();
             }
-            Event::UserEvent(UserEvent::UpdateAvailable(version)) => {
-                pending_update = Some(UpdateDialog::Available(version));
+            if chrome.is_animating(now) || palette.is_backdrop_animating(now) {
+                next_animation_frame.get_or_insert(now + Duration::from_millis(16));
             }
-            Event::UserEvent(UserEvent::UpdateFinished(success)) => {
-                pending_update = Some(UpdateDialog::Finished(success));
-            }
-            Event::UserEvent(UserEvent::Exited) => target.exit(),
-            Event::WindowEvent { window_id, event } if window_id == window.id() => match event {
-                WindowEvent::CloseRequested => target.exit(),
-                WindowEvent::Resized(size) => {
-                    if size.width > 0 && size.height > 0 {
-                        let (cols, rows) = content_grid(size, renderer.cell_size());
-                        terminal.resize(cols, rows);
-                        selection.clear();
-                        last_terminal_click = None;
-                        if let Err(error) = session.resize(cols as u16, rows as u16, size) {
-                            eprintln!("Could not resize PTY: {error}");
-                        }
-                        window.request_redraw();
-                    }
+            target.set_control_flow(
+                next_animation_frame.map_or(ControlFlow::Wait, ControlFlow::WaitUntil),
+            );
+        }
+        Event::UserEvent(UserEvent::Output(bytes)) => {
+            let replies = terminal.feed(&bytes);
+            if !replies.is_empty() {
+                if let Err(error) = session.write(&replies) {
+                    eprintln!("Could not send terminal reply to PTY: {error}");
                 }
-                WindowEvent::CursorMoved { position, .. } => {
-                    let size = window.inner_size();
-                    let cell_width = renderer.cell_size().0;
-                    if !palette.is_open() {
-                        if let Some(grab_offset) = scrollbar_drag {
-                            if let Some(sb) =
-                                current_scrollbar(size, cell_width, &terminal, &settings)
-                            {
-                                let center_y =
-                                    position.y - grab_offset + f64::from(sb.thumb_height) * 0.5;
-                                let offset =
-                                    sb.offset_for_pointer_y(center_y, terminal.scrollback_len());
-                                terminal.set_scroll_offset(offset);
-                            }
-                            window.set_cursor_icon(CursorIcon::Default);
-                            window.request_redraw();
-                            return;
-                        }
+            }
+            if chrome.pointer().is_some() {
+                window.set_cursor_icon(chrome.cursor_icon(
+                    window.inner_size(),
+                    renderer.cell_size().0,
+                    Instant::now(),
+                ));
+            }
+            window.request_redraw();
+        }
+        Event::UserEvent(UserEvent::UpdateAvailable(version)) => {
+            pending_update = Some(UpdateDialog::Available(version));
+        }
+        Event::UserEvent(UserEvent::UpdateFinished(success)) => {
+            pending_update = Some(UpdateDialog::Finished(success));
+        }
+        Event::UserEvent(UserEvent::Exited) => target.exit(),
+        Event::WindowEvent { window_id, event } if window_id == window.id() => match event {
+            WindowEvent::CloseRequested => target.exit(),
+            WindowEvent::Resized(size) => {
+                if size.width > 0 && size.height > 0 {
+                    let (cols, rows) = content_grid(size, renderer.cell_size());
+                    terminal.resize(cols, rows);
+                    selection.clear();
+                    last_terminal_click = None;
+                    if let Err(error) = session.resize(cols as u16, rows as u16, size) {
+                        eprintln!("Could not resize PTY: {error}");
                     }
-                    if selection.is_dragging() && !palette.is_open() {
-                        selection.extend(clamped_selection_cell(
-                            position,
-                            renderer.cell_size(),
-                            &terminal,
-                        ));
-                        if selection.has_moved() {
-                            last_terminal_click = None;
+                    window.request_redraw();
+                }
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                let size = window.inner_size();
+                let cell_width = renderer.cell_size().0;
+                if !palette.is_open() {
+                    if let Some(grab_offset) = scrollbar_drag {
+                        if let Some(sb) = current_scrollbar(size, cell_width, &terminal, &settings)
+                        {
+                            let center_y =
+                                position.y - grab_offset + f64::from(sb.thumb_height) * 0.5;
+                            let offset =
+                                sb.offset_for_pointer_y(center_y, terminal.scrollback_len());
+                            terminal.set_scroll_offset(offset);
                         }
-                    }
-
-                    chrome.update_manual_resize(position, &window);
-                    let now = Instant::now();
-                    chrome.cursor_moved(position, size, now);
-                    let modes = terminal.mouse_modes();
-                    let target_hit = chrome.hit_target(size, cell_width, now, modes.enabled());
-
-                    if palette.is_open() {
-                        scrollbar_hovered = false;
-                        if palette.update_dialog().is_some() {
-                            palette.update_pointer(position, size, false);
-                        } else {
-                            palette.handle_pointer_move(position, size, &settings, &fonts);
-                        }
-                        window.set_cursor_icon(if target_hit == HitTarget::Content {
-                            CursorIcon::Default
-                        } else {
-                            chrome.cursor_icon(size, cell_width, now, false)
-                        });
+                        window.set_cursor_icon(CursorIcon::Default);
                         window.request_redraw();
                         return;
                     }
-
-                    scrollbar_hovered = target_hit == HitTarget::Content
-                        && current_scrollbar(size, cell_width, &terminal, &settings)
-                            .is_some_and(|sb| sb.contains_track(position));
-                    window.set_cursor_icon(if scrollbar_hovered {
-                        CursorIcon::Default
-                    } else {
-                        chrome.cursor_icon(size, cell_width, now, modes.enabled())
-                    });
-                    window.request_redraw();
-
-                    if !selection.is_dragging()
-                        && target_hit == HitTarget::Content
-                        && !scrollbar_hovered
-                        && modes.reports_motion(mouse_buttons.any())
-                    {
-                        if let Some(bytes) = mouse_report(
-                            &terminal,
-                            modes,
-                            MouseReport {
-                                button_code: mouse_buttons.motion_code(),
-                                released: false,
-                                motion: true,
-                            },
-                            position,
-                            renderer.cell_size(),
-                            modifiers,
-                        ) {
-                            let _ = session.write(&bytes);
-                        }
+                }
+                if selection.is_dragging() && !palette.is_open() {
+                    selection.extend(clamped_selection_cell(
+                        position,
+                        renderer.cell_size(),
+                        &terminal,
+                    ));
+                    if selection.has_moved() {
+                        last_terminal_click = None;
                     }
                 }
-                WindowEvent::CursorLeft { .. } => {
-                    scrollbar_hovered = false;
-                    chrome.cursor_left(Instant::now());
-                    window.set_cursor_icon(CursorIcon::Default);
-                    window.request_redraw();
-                }
-                WindowEvent::ModifiersChanged(new_modifiers) => {
-                    modifiers = new_modifiers.state();
-                }
-                WindowEvent::MouseInput { state, button, .. } => {
-                    let now = Instant::now();
-                    let size = window.inner_size();
-                    let cell_width = renderer.cell_size().0;
-                    let modes = terminal.mouse_modes();
-                    let target_hit = chrome.hit_target(size, cell_width, now, modes.enabled());
 
-                    if button == MouseButton::Left && state == ElementState::Pressed {
-                        match target_hit {
-                            HitTarget::Resize(direction) => {
-                                if let Err(error) = window.drag_resize_window(direction) {
-                                    if !chrome.begin_manual_resize(direction, &window) {
-                                        eprintln!("Could not start window resize: {error}");
-                                    }
+                chrome.update_manual_resize(position, &window);
+                let now = Instant::now();
+                chrome.cursor_moved(position, size, now);
+                let modes = terminal.mouse_modes();
+                let target_hit = chrome.hit_target(size, cell_width, now);
+
+                if palette.is_open() {
+                    scrollbar_hovered = false;
+                    if palette.update_dialog().is_some() {
+                        palette.update_pointer(position, size, false);
+                    } else {
+                        palette.handle_pointer_move(position, size, &settings, &fonts);
+                    }
+                    window.set_cursor_icon(if target_hit == HitTarget::Content {
+                        CursorIcon::Default
+                    } else {
+                        chrome.cursor_icon(size, cell_width, now)
+                    });
+                    window.request_redraw();
+                    return;
+                }
+
+                scrollbar_hovered = target_hit == HitTarget::Content
+                    && current_scrollbar(size, cell_width, &terminal, &settings)
+                        .is_some_and(|sb| sb.contains_track(position));
+                window.set_cursor_icon(if scrollbar_hovered {
+                    CursorIcon::Default
+                } else {
+                    chrome.cursor_icon(size, cell_width, now)
+                });
+                window.request_redraw();
+
+                if !selection.is_dragging()
+                    && target_hit == HitTarget::Content
+                    && !scrollbar_hovered
+                    && modes.reports_motion(mouse_buttons.any())
+                {
+                    if let Some(bytes) = mouse_report(
+                        &terminal,
+                        modes,
+                        MouseReport {
+                            button_code: mouse_buttons.motion_code(),
+                            released: false,
+                            motion: true,
+                        },
+                        position,
+                        renderer.cell_size(),
+                        modifiers,
+                    ) {
+                        let _ = session.write(&bytes);
+                    }
+                }
+            }
+            WindowEvent::CursorLeft { .. } => {
+                scrollbar_hovered = false;
+                chrome.cursor_left(Instant::now());
+                window.set_cursor_icon(CursorIcon::Default);
+                window.request_redraw();
+            }
+            WindowEvent::ModifiersChanged(new_modifiers) => {
+                modifiers = new_modifiers.state();
+            }
+            WindowEvent::MouseInput { state, button, .. } => {
+                let now = Instant::now();
+                let size = window.inner_size();
+                let cell_width = renderer.cell_size().0;
+                let modes = terminal.mouse_modes();
+                let target_hit = chrome.hit_target(size, cell_width, now);
+
+                if button == MouseButton::Left && state == ElementState::Pressed {
+                    match target_hit {
+                        HitTarget::Resize(direction) => {
+                            if let Err(error) = window.drag_resize_window(direction) {
+                                if !chrome.begin_manual_resize(direction, &window) {
+                                    eprintln!("Could not start window resize: {error}");
                                 }
-                                return;
                             }
-                            HitTarget::Button(ChromeButton::Minimize) => {
-                                window.set_minimized(true);
-                                return;
-                            }
-                            HitTarget::Button(ChromeButton::Maximize) => {
+                            return;
+                        }
+                        HitTarget::Button(ChromeButton::Minimize) => {
+                            window.set_minimized(true);
+                            return;
+                        }
+                        HitTarget::Button(ChromeButton::Maximize) => {
+                            window.set_maximized(!window.is_maximized());
+                            return;
+                        }
+                        HitTarget::Button(ChromeButton::Close) => {
+                            target.exit();
+                            return;
+                        }
+                        HitTarget::Drag => {
+                            if chrome.drag_click_is_double(now) {
                                 window.set_maximized(!window.is_maximized());
-                                return;
+                            } else if let Err(error) = window.drag_window() {
+                                eprintln!("Could not move window: {error}");
                             }
-                            HitTarget::Button(ChromeButton::Close) => {
-                                target.exit();
-                                return;
-                            }
-                            HitTarget::Drag => {
-                                if chrome.drag_click_is_double(now) {
-                                    window.set_maximized(!window.is_maximized());
-                                } else if let Err(error) = window.drag_window() {
-                                    eprintln!("Could not move window: {error}");
+                            return;
+                        }
+                        HitTarget::Content => {
+                            if palette.is_open() {
+                                if let Some(position) = chrome.pointer() {
+                                    if palette.update_dialog().is_some() {
+                                        if let Some(version) =
+                                            palette.update_pointer(position, size, true)
+                                        {
+                                            update::install(version, proxy.clone());
+                                        }
+                                        window.request_redraw();
+                                        return;
+                                    }
+                                    let outcome =
+                                        palette.handle_click(position, size, &mut settings, &fonts);
+                                    apply_palette_outcome(
+                                        outcome,
+                                        &mut settings,
+                                        &fonts,
+                                        &mut renderer,
+                                        &mut terminal,
+                                        &mut session,
+                                        &window,
+                                    );
                                 }
                                 return;
                             }
-                            HitTarget::Content => {
-                                if palette.is_open() {
-                                    if let Some(position) = chrome.pointer() {
-                                        if palette.update_dialog().is_some() {
-                                            if let Some(version) =
-                                                palette.update_pointer(position, size, true)
-                                            {
-                                                update::install(version, proxy.clone());
-                                            }
-                                            window.request_redraw();
-                                            return;
-                                        }
-                                        let outcome = palette.handle_click(
-                                            position,
-                                            size,
-                                            &mut settings,
-                                            &fonts,
+                            if let (Some(position), Some(sb)) = (
+                                chrome.pointer(),
+                                current_scrollbar(size, cell_width, &terminal, &settings),
+                            ) {
+                                if sb.contains_track(position) {
+                                    if sb.contains_thumb(position) {
+                                        scrollbar_drag = Some(position.y - f64::from(sb.thumb_y));
+                                    } else {
+                                        let offset = sb.offset_for_pointer_y(
+                                            position.y,
+                                            terminal.scrollback_len(),
                                         );
-                                        apply_palette_outcome(
-                                            outcome,
-                                            &mut settings,
-                                            &fonts,
-                                            &mut renderer,
-                                            &mut terminal,
-                                            &mut session,
-                                            &window,
-                                        );
+                                        terminal.set_scroll_offset(offset);
+                                        scrollbar_drag = Some(f64::from(sb.thumb_height) * 0.5);
+                                        window.request_redraw();
                                     }
                                     return;
                                 }
-                                if let (Some(position), Some(sb)) = (
-                                    chrome.pointer(),
-                                    current_scrollbar(size, cell_width, &terminal, &settings),
+                            }
+                        }
+                    }
+                }
+
+                if button == MouseButton::Left && state == ElementState::Released {
+                    let was_dragging_scrollbar = scrollbar_drag.is_some();
+                    scrollbar_drag = None;
+                    chrome.end_manual_resize();
+                    if was_dragging_scrollbar {
+                        window.request_redraw();
+                        return;
+                    }
+                }
+
+                if state == ElementState::Released && target_hit != HitTarget::Content {
+                    mouse_buttons.update(button, state);
+                }
+
+                if button == MouseButton::Left
+                    && state == ElementState::Released
+                    && selection.is_dragging()
+                {
+                    selection.finish();
+                    window.request_redraw();
+                    return;
+                }
+
+                if palette.is_open() {
+                    return;
+                }
+
+                if button == MouseButton::Right && target_hit == HitTarget::Content {
+                    if state == ElementState::Pressed && scrollbar_drag.is_none() {
+                        if let Some(position) = chrome.pointer() {
+                            if terminal_selection_cell(position, renderer.cell_size(), &terminal)
+                                .is_some()
+                            {
+                                let action = if selection.range().is_some() {
+                                    ClipboardAction::Copy
+                                } else {
+                                    ClipboardAction::Paste
+                                };
+                                if apply_clipboard_action(
+                                    action,
+                                    clipboard.as_mut(),
+                                    &mut terminal,
+                                    &mut selection,
+                                    &mut session,
+                                    settings.scroll_on_input,
                                 ) {
-                                    if sb.contains_track(position) {
-                                        if sb.contains_thumb(position) {
-                                            scrollbar_drag =
-                                                Some(position.y - f64::from(sb.thumb_y));
-                                        } else {
-                                            let offset = sb.offset_for_pointer_y(
-                                                position.y,
-                                                terminal.scrollback_len(),
-                                            );
-                                            terminal.set_scroll_offset(offset);
-                                            scrollbar_drag = Some(f64::from(sb.thumb_height) * 0.5);
-                                            window.request_redraw();
-                                        }
-                                        return;
-                                    }
+                                    last_terminal_click = None;
+                                    window.request_redraw();
                                 }
                             }
                         }
                     }
+                    return;
+                }
 
-                    if button == MouseButton::Left && state == ElementState::Released {
-                        let was_dragging_scrollbar = scrollbar_drag.is_some();
-                        scrollbar_drag = None;
-                        chrome.end_manual_resize();
-                        if was_dragging_scrollbar {
+                if button == MouseButton::Left
+                    && state == ElementState::Pressed
+                    && target_hit == HitTarget::Content
+                    && scrollbar_drag.is_none()
+                    && (!modes.enabled() || modifiers.shift_key())
+                {
+                    if let Some(position) = chrome.pointer() {
+                        if let Some(cell) =
+                            terminal_selection_cell(position, renderer.cell_size(), &terminal)
+                        {
+                            let is_double_click = last_terminal_click.take().is_some_and(
+                                |(previous_time, previous_cell)| {
+                                    previous_cell == cell
+                                        && now.duration_since(previous_time)
+                                            <= Duration::from_millis(TERMINAL_DOUBLE_CLICK_MS)
+                                },
+                            );
+                            if is_double_click {
+                                if let Some(word) = terminal.word_range_at(cell) {
+                                    selection.select(word);
+                                    window.request_redraw();
+                                    return;
+                                }
+                            }
+                            last_terminal_click = Some((now, cell));
+                            selection.begin(cell);
                             window.request_redraw();
                             return;
                         }
                     }
-
-                    if button == MouseButton::Left
-                        && state == ElementState::Released
-                        && selection.is_dragging()
-                    {
-                        selection.finish();
-                        window.request_redraw();
-                        return;
-                    }
-
-                    if palette.is_open() {
-                        return;
-                    }
-
-                    if button == MouseButton::Right && target_hit == HitTarget::Content {
-                        if state == ElementState::Pressed && scrollbar_drag.is_none() {
-                            if let Some(position) = chrome.pointer() {
-                                if terminal_selection_cell(
-                                    position,
-                                    renderer.cell_size(),
-                                    &terminal,
-                                )
-                                .is_some()
-                                {
-                                    let action = if selection.range().is_some() {
-                                        ClipboardAction::Copy
-                                    } else {
-                                        ClipboardAction::Paste
-                                    };
-                                    if apply_clipboard_action(
-                                        action,
-                                        clipboard.as_mut(),
-                                        &mut terminal,
-                                        &mut selection,
-                                        &mut session,
-                                        settings.scroll_on_input,
-                                    ) {
-                                        last_terminal_click = None;
-                                        window.request_redraw();
-                                    }
-                                }
-                            }
-                        }
-                        return;
-                    }
-
-                    if button == MouseButton::Left
-                        && state == ElementState::Pressed
-                        && target_hit == HitTarget::Content
-                        && scrollbar_drag.is_none()
-                        && (!modes.enabled() || modifiers.shift_key())
-                    {
-                        if let Some(position) = chrome.pointer() {
-                            if let Some(cell) =
-                                terminal_selection_cell(position, renderer.cell_size(), &terminal)
-                            {
-                                let is_double_click = last_terminal_click.take().is_some_and(
-                                    |(previous_time, previous_cell)| {
-                                        previous_cell == cell
-                                            && now.duration_since(previous_time)
-                                                <= Duration::from_millis(TERMINAL_DOUBLE_CLICK_MS)
-                                    },
-                                );
-                                if is_double_click {
-                                    if let Some(word) = terminal.word_range_at(cell) {
-                                        selection.select(word);
-                                        window.request_redraw();
-                                        return;
-                                    }
-                                }
-                                last_terminal_click = Some((now, cell));
-                                selection.begin(cell);
-                                window.request_redraw();
-                                return;
-                            }
-                        }
-                    }
-
-                    if target_hit == HitTarget::Content && scrollbar_drag.is_none() {
-                        if let Some(code) = mouse_button_code(button) {
-                            mouse_buttons.update(button, state);
-                            if let Some(position) = chrome.pointer() {
-                                if let Some(bytes) = mouse_report(
-                                    &terminal,
-                                    modes,
-                                    MouseReport {
-                                        button_code: code,
-                                        released: state == ElementState::Released,
-                                        motion: false,
-                                    },
-                                    position,
-                                    renderer.cell_size(),
-                                    modifiers,
-                                ) {
-                                    let _ = session.write(&bytes);
-                                }
-                            }
-                        }
-                    }
                 }
-                WindowEvent::MouseWheel { delta, .. } => {
-                    if palette.update_dialog().is_some() {
-                        return;
-                    }
-                    if palette.is_open() {
-                        let delta_lines = match delta {
-                            MouseScrollDelta::LineDelta(_, y) if y > 0.0 => y.ceil() as isize,
-                            MouseScrollDelta::LineDelta(_, y) if y < 0.0 => y.floor() as isize,
-                            MouseScrollDelta::PixelDelta(position) if position.y > 0.0 => 1,
-                            MouseScrollDelta::PixelDelta(position) if position.y < 0.0 => -1,
-                            _ => 0,
-                        };
-                        if palette.handle_wheel(delta_lines, window.inner_size(), &settings, &fonts)
-                        {
-                            window.request_redraw();
-                        }
-                        return;
-                    }
 
-                    let modes = terminal.mouse_modes();
-                    if modes.enabled() {
+                if target_hit == HitTarget::Content && scrollbar_drag.is_none() {
+                    if let Some(code) = mouse_button_code(button) {
+                        mouse_buttons.update(button, state);
                         if let Some(position) = chrome.pointer() {
-                            let code = match delta {
-                                MouseScrollDelta::LineDelta(_, y) if y > 0.0 => Some(64),
-                                MouseScrollDelta::LineDelta(_, y) if y < 0.0 => Some(65),
-                                MouseScrollDelta::PixelDelta(position) if position.y > 0.0 => {
-                                    Some(64)
-                                }
-                                MouseScrollDelta::PixelDelta(position) if position.y < 0.0 => {
-                                    Some(65)
-                                }
-                                _ => None,
-                            };
-                            if let Some(code) = code {
-                                if let Some(bytes) = mouse_report(
-                                    &terminal,
-                                    modes,
-                                    MouseReport {
-                                        button_code: code,
-                                        released: false,
-                                        motion: false,
-                                    },
-                                    position,
-                                    renderer.cell_size(),
-                                    modifiers,
-                                ) {
-                                    let _ = session.write(&bytes);
-                                }
-                            }
-                        }
-                    } else if !terminal.in_alt_screen() {
-                        let (_, cell_height) = renderer.cell_size();
-                        let step = match delta {
-                            MouseScrollDelta::LineDelta(_, y) => {
-                                f64::from(y) * f64::from(settings.scroll_speed)
-                            }
-                            MouseScrollDelta::PixelDelta(position) => {
-                                (position.y / f64::from(cell_height.max(1)))
-                                    * (f64::from(settings.scroll_speed) / 3.0)
-                            }
-                        };
-                        if step != 0.0 {
-                            if scroll_accumulator != 0.0
-                                && scroll_accumulator.signum() != step.signum()
-                            {
-                                scroll_accumulator = 0.0;
-                            }
-                            scroll_accumulator += step;
-                            let lines = scroll_accumulator.trunc() as isize;
-                            if lines != 0 {
-                                scroll_accumulator -= lines as f64;
-                                terminal.scroll_lines(lines);
-                                window.request_redraw();
-                            }
-                        }
-                    }
-                }
-                WindowEvent::KeyboardInput { event, .. }
-                    if event.state == ElementState::Pressed =>
-                {
-                    last_terminal_click = None;
-                    let key_no_mod = event.key_without_modifiers();
-                    if palette.update_dialog().is_some() {
-                        if !event.repeat
-                            && !modifiers.control_key()
-                            && !modifiers.alt_key()
-                            && !modifiers.super_key()
-                        {
-                            if let Some(version) = palette.update_key(&event.logical_key) {
-                                update::install(version, proxy.clone());
-                            }
-                            window.request_redraw();
-                        }
-                    } else if is_fullscreen_shortcut(&event.logical_key, modifiers) {
-                        if window.fullscreen().is_some() {
-                            window.set_fullscreen(None);
-                        } else {
-                            window.set_fullscreen(Some(Fullscreen::Borderless(None)));
-                        }
-                    } else if is_command_palette_shortcut(
-                        &event.logical_key,
-                        &key_no_mod,
-                        modifiers,
-                    ) {
-                        scrollbar_drag = None;
-                        scrollbar_hovered = false;
-                        let outcome = palette.toggle(&mut settings);
-                        apply_palette_outcome(
-                            outcome,
-                            &mut settings,
-                            &fonts,
-                            &mut renderer,
-                            &mut terminal,
-                            &mut session,
-                            &window,
-                        );
-                    } else if palette.is_open() {
-                        let outcome = palette.handle_key(
-                            &event.logical_key,
-                            event.text.as_deref(),
-                            modifiers,
-                            &mut settings,
-                            &fonts,
-                        );
-                        apply_palette_outcome(
-                            outcome,
-                            &mut settings,
-                            &fonts,
-                            &mut renderer,
-                            &mut terminal,
-                            &mut session,
-                            &window,
-                        );
-                    } else if let Some(action) =
-                        clipboard_shortcut(&event.logical_key, &key_no_mod, modifiers).filter(
-                            |action| {
-                                // Swallow repeats so holding Ctrl+C after copying doesn't interrupt.
-                                *action == ClipboardAction::Paste
-                                    || selection.range().is_some()
-                                    || event.repeat
-                            },
-                        )
-                    {
-                        if !event.repeat
-                            && apply_clipboard_action(
-                                action,
-                                clipboard.as_mut(),
-                                &mut terminal,
-                                &mut selection,
-                                &mut session,
-                                settings.scroll_on_input,
-                            )
-                        {
-                            window.request_redraw();
-                        }
-                    } else if let Some(zoom) =
-                        font_zoom_shortcut(&event.logical_key, &key_no_mod, modifiers)
-                    {
-                        let prev = settings.font_size;
-                        if zoom == 0 {
-                            settings.reset_font_size();
-                        } else {
-                            settings.step_font_size(zoom);
-                        }
-                        if settings.font_size != prev {
-                            apply_palette_outcome(
-                                PaletteOutcome {
-                                    settings_changed: true,
-                                    save_settings: true,
-                                    scroll_command: None,
-                                    window_command: None,
-                                    needs_redraw: true,
+                            if let Some(bytes) = mouse_report(
+                                &terminal,
+                                modes,
+                                MouseReport {
+                                    button_code: code,
+                                    released: state == ElementState::Released,
+                                    motion: false,
                                 },
-                                &mut settings,
-                                &fonts,
-                                &mut renderer,
-                                &mut terminal,
-                                &mut session,
-                                &window,
-                            );
+                                position,
+                                renderer.cell_size(),
+                                modifiers,
+                            ) {
+                                let _ = session.write(&bytes);
+                            }
                         }
-                    } else if let Some(action) = (!terminal.in_alt_screen())
-                        .then(|| scroll_shortcut_action(&event.logical_key, modifiers))
-                        .flatten()
+                    }
+                }
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                if palette.update_dialog().is_some() {
+                    return;
+                }
+                if palette.is_open() {
+                    let delta_lines = match delta {
+                        MouseScrollDelta::LineDelta(_, y) if y > 0.0 => y.ceil() as isize,
+                        MouseScrollDelta::LineDelta(_, y) if y < 0.0 => y.floor() as isize,
+                        MouseScrollDelta::PixelDelta(position) if position.y > 0.0 => 1,
+                        MouseScrollDelta::PixelDelta(position) if position.y < 0.0 => -1,
+                        _ => 0,
+                    };
+                    if palette.handle_wheel(delta_lines, window.inner_size(), &settings, &fonts) {
+                        window.request_redraw();
+                    }
+                    return;
+                }
+
+                let modes = terminal.mouse_modes();
+                if modes.enabled() {
+                    if let Some(position) = chrome.pointer() {
+                        let code = match delta {
+                            MouseScrollDelta::LineDelta(_, y) if y > 0.0 => Some(64),
+                            MouseScrollDelta::LineDelta(_, y) if y < 0.0 => Some(65),
+                            MouseScrollDelta::PixelDelta(position) if position.y > 0.0 => Some(64),
+                            MouseScrollDelta::PixelDelta(position) if position.y < 0.0 => Some(65),
+                            _ => None,
+                        };
+                        if let Some(code) = code {
+                            if let Some(bytes) = mouse_report(
+                                &terminal,
+                                modes,
+                                MouseReport {
+                                    button_code: code,
+                                    released: false,
+                                    motion: false,
+                                },
+                                position,
+                                renderer.cell_size(),
+                                modifiers,
+                            ) {
+                                let _ = session.write(&bytes);
+                            }
+                        }
+                    }
+                } else if !terminal.in_alt_screen() {
+                    let (_, cell_height) = renderer.cell_size();
+                    let step = match delta {
+                        MouseScrollDelta::LineDelta(_, y) => {
+                            f64::from(y) * f64::from(settings.scroll_speed)
+                        }
+                        MouseScrollDelta::PixelDelta(position) => {
+                            (position.y / f64::from(cell_height.max(1)))
+                                * (f64::from(settings.scroll_speed) / 3.0)
+                        }
+                    };
+                    if step != 0.0 {
+                        if scroll_accumulator != 0.0 && scroll_accumulator.signum() != step.signum()
+                        {
+                            scroll_accumulator = 0.0;
+                        }
+                        scroll_accumulator += step;
+                        let lines = scroll_accumulator.trunc() as isize;
+                        if lines != 0 {
+                            scroll_accumulator -= lines as f64;
+                            terminal.scroll_lines(lines);
+                            window.request_redraw();
+                        }
+                    }
+                }
+            }
+            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
+                last_terminal_click = None;
+                let key_no_mod = event.key_without_modifiers();
+                if palette.update_dialog().is_some() {
+                    if !event.repeat
+                        && !modifiers.control_key()
+                        && !modifiers.alt_key()
+                        && !modifiers.super_key()
                     {
-                        let page = terminal.rows().saturating_sub(1).max(1) as isize;
-                        match action {
-                            ScrollAction::PageUp => terminal.scroll_lines(page),
-                            ScrollAction::PageDown => terminal.scroll_lines(-page),
-                            ScrollAction::Top => terminal.scroll_to_top(),
-                            ScrollAction::Bottom => terminal.scroll_to_bottom(),
+                        if let Some(version) = palette.update_key(&event.logical_key) {
+                            update::install(version, proxy.clone());
                         }
                         window.request_redraw();
-                    } else if let Some(bytes) = key_bytes(
+                    }
+                } else if is_fullscreen_shortcut(&event.logical_key, modifiers) {
+                    if window.fullscreen().is_some() {
+                        window.set_fullscreen(None);
+                    } else {
+                        window.set_fullscreen(Some(Fullscreen::Borderless(None)));
+                    }
+                } else if is_command_palette_shortcut(&event.logical_key, &key_no_mod, modifiers) {
+                    scrollbar_drag = None;
+                    scrollbar_hovered = false;
+                    let outcome = palette.toggle(&mut settings);
+                    apply_palette_outcome(
+                        outcome,
+                        &mut settings,
+                        &fonts,
+                        &mut renderer,
+                        &mut terminal,
+                        &mut session,
+                        &window,
+                    );
+                } else if palette.is_open() {
+                    let outcome = palette.handle_key(
                         &event.logical_key,
-                        &key_no_mod,
                         event.text.as_deref(),
                         modifiers,
-                        terminal.in_alt_screen(),
-                    ) {
-                        if settings.scroll_on_input && terminal.is_scrolled() {
-                            terminal.scroll_to_bottom();
-                            window.request_redraw();
-                        }
-                        if let Err(error) = session.write(&bytes) {
-                            eprintln!("Could not write to PTY: {error}");
-                        }
+                        &mut settings,
+                        &fonts,
+                    );
+                    apply_palette_outcome(
+                        outcome,
+                        &mut settings,
+                        &fonts,
+                        &mut renderer,
+                        &mut terminal,
+                        &mut session,
+                        &window,
+                    );
+                } else if let Some(action) =
+                    clipboard_shortcut(&event.logical_key, &key_no_mod, modifiers)
+                {
+                    if !event.repeat
+                        && apply_clipboard_action(
+                            action,
+                            clipboard.as_mut(),
+                            &mut terminal,
+                            &mut selection,
+                            &mut session,
+                            settings.scroll_on_input,
+                        )
+                    {
+                        window.request_redraw();
                     }
-                }
-                WindowEvent::RedrawRequested => {
-                    let corner_radius = if window.is_maximized() || window.fullscreen().is_some() {
-                        0
+                } else if let Some(zoom) =
+                    font_zoom_shortcut(&event.logical_key, &key_no_mod, modifiers)
+                {
+                    let prev = settings.font_size;
+                    if zoom == 0 {
+                        settings.reset_font_size();
                     } else {
-                        settings.corner_radius
-                    };
-                    let ctx = FrameContext {
-                        terminal: &terminal,
-                        size: window.inner_size(),
-                        chrome: &chrome,
-                        now: Instant::now(),
-                        maximized: window.is_maximized(),
-                        corner_radius,
-                        settings: &settings,
-                        fonts: &fonts,
-                        palette: &palette,
-                        selection: selection.range(),
-                        scrollbar_active: !palette.is_open()
-                            && (scrollbar_hovered || scrollbar_drag.is_some()),
-                    };
-                    if let Err(error) = renderer.draw(&mut surface, &ctx) {
-                        eprintln!("Could not render terminal: {error}");
-                        target.exit();
+                        settings.step_font_size(zoom);
+                    }
+                    if settings.font_size != prev {
+                        apply_palette_outcome(
+                            PaletteOutcome {
+                                settings_changed: true,
+                                save_settings: true,
+                                scroll_command: None,
+                                window_command: None,
+                                needs_redraw: true,
+                            },
+                            &mut settings,
+                            &fonts,
+                            &mut renderer,
+                            &mut terminal,
+                            &mut session,
+                            &window,
+                        );
+                    }
+                } else if let Some(action) = (!terminal.in_alt_screen())
+                    .then(|| scroll_shortcut_action(&event.logical_key, modifiers))
+                    .flatten()
+                {
+                    let page = terminal.rows().saturating_sub(1).max(1) as isize;
+                    match action {
+                        ScrollAction::PageUp => terminal.scroll_lines(page),
+                        ScrollAction::PageDown => terminal.scroll_lines(-page),
+                        ScrollAction::Top => terminal.scroll_to_top(),
+                        ScrollAction::Bottom => terminal.scroll_to_bottom(),
+                    }
+                    window.request_redraw();
+                } else if let Some(bytes) = key_bytes(
+                    &event.logical_key,
+                    &key_no_mod,
+                    event.text.as_deref(),
+                    modifiers,
+                    terminal.in_alt_screen(),
+                ) {
+                    if settings.scroll_on_input && terminal.is_scrolled() {
+                        terminal.scroll_to_bottom();
+                        window.request_redraw();
+                    }
+                    if let Err(error) = session.write(&bytes) {
+                        eprintln!("Could not write to PTY: {error}");
                     }
                 }
-                _ => {}
-            },
+            }
+            WindowEvent::RedrawRequested => {
+                let corner_radius = if window.is_maximized() || window.fullscreen().is_some() {
+                    0
+                } else {
+                    settings.corner_radius
+                };
+                let ctx = FrameContext {
+                    terminal: &terminal,
+                    size: window.inner_size(),
+                    chrome: &chrome,
+                    now: Instant::now(),
+                    maximized: window.is_maximized(),
+                    corner_radius,
+                    settings: &settings,
+                    fonts: &fonts,
+                    palette: &palette,
+                    selection: selection.range(),
+                    scrollbar_active: !palette.is_open()
+                        && (scrollbar_hovered || scrollbar_drag.is_some()),
+                };
+                if let Err(error) = renderer.draw(&mut surface, &ctx) {
+                    eprintln!("Could not render terminal: {error}");
+                    target.exit();
+                }
+            }
             _ => {}
-        }
+        },
+        _ => {}
     })?;
 
     Ok(())
@@ -793,7 +765,7 @@ fn clipboard_shortcut(
     key_no_mod: &Key,
     modifiers: ModifiersState,
 ) -> Option<ClipboardAction> {
-    if modifiers != ModifiersState::CONTROL {
+    if modifiers != (ModifiersState::CONTROL | ModifiersState::SHIFT) {
         return None;
     }
     match control_byte(key).or_else(|| control_byte(key_no_mod)) {
@@ -1210,17 +1182,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn clipboard_shortcuts_recognize_plain_control_c_and_v() {
+    fn clipboard_shortcuts_require_shift_and_leave_plain_control_keys_for_the_pty() {
         let c = Key::Character("c".into());
         let v = Key::Character("v".into());
+        let ctrl_shift = ModifiersState::CONTROL | ModifiersState::SHIFT;
         assert_eq!(
-            clipboard_shortcut(&Key::Character("\x03".into()), &c, ModifiersState::CONTROL),
+            clipboard_shortcut(&Key::Character("\x03".into()), &c, ctrl_shift),
             Some(ClipboardAction::Copy)
         );
         assert_eq!(
-            clipboard_shortcut(&v, &v, ModifiersState::CONTROL),
+            clipboard_shortcut(&Key::Character("V".into()), &v, ctrl_shift),
             Some(ClipboardAction::Paste)
         );
+        for (key, byte) in [(&c, 3), (&v, 22)] {
+            assert_eq!(clipboard_shortcut(key, key, ModifiersState::CONTROL), None);
+            assert_eq!(
+                key_bytes(key, key, None, ModifiersState::CONTROL, false),
+                Some(vec![byte])
+            );
+        }
         assert_eq!(
             clipboard_shortcut(&c, &c, ModifiersState::CONTROL | ModifiersState::ALT),
             None
