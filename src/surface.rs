@@ -2,6 +2,7 @@ use std::error::Error;
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
+#[cfg(target_os = "linux")]
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
 use winit::window::Window;
 

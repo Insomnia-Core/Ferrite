@@ -1,7 +1,7 @@
 use std::time::{Duration, Instant};
 
 use winit::dpi::{PhysicalPosition, PhysicalSize};
-use winit::window::{CursorIcon, ResizeDirection, Window};
+use winit::window::{CursorIcon, ResizeDirection};
 
 pub const RESIZE_MARGIN: f64 = 6.0;
 const CONTROLS_WIDTH: u32 = 110;
@@ -19,10 +19,6 @@ const BUTTON_GAP: u32 = 2;
 const BUTTON_RIGHT_INSET: u32 = 10;
 const DOUBLE_CLICK_MS: u64 = 450;
 const DOUBLE_CLICK_DISTANCE: f64 = 5.0;
-#[cfg(target_os = "macos")]
-const MANUAL_RESIZE_MIN_WIDTH: u32 = 240;
-#[cfg(target_os = "macos")]
-const MANUAL_RESIZE_MIN_HEIGHT: u32 = 140;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ChromeButton {
@@ -103,30 +99,20 @@ impl Fade {
     }
 }
 
-#[cfg(target_os = "macos")]
-struct ManualResize {
-    direction: ResizeDirection,
-    start_pointer: PhysicalPosition<f64>,
-    start_position: PhysicalPosition<i32>,
-    start_size: PhysicalSize<u32>,
-}
-
 pub struct WindowChrome {
     pointer: Option<PhysicalPosition<f64>>,
     fade: Fade,
     last_drag_click: Option<(Instant, PhysicalPosition<f64>)>,
-    #[cfg(target_os = "macos")]
-    manual_resize: Option<ManualResize>,
+    native_decorations: bool,
 }
 
 impl WindowChrome {
-    pub fn new(now: Instant) -> Self {
+    pub fn new(now: Instant, native_decorations: bool) -> Self {
         Self {
             pointer: None,
             fade: Fade::new(now),
             last_drag_click: None,
-            #[cfg(target_os = "macos")]
-            manual_resize: None,
+            native_decorations,
         }
     }
 
@@ -138,7 +124,12 @@ impl WindowChrome {
     ) {
         self.pointer = Some(position);
         self.fade.set_target(
-            if in_hot_corner(position, size) {
+            if !self.native_decorations
+                && position.x >= f64::from(Self::controls_left(size))
+                && position.x < f64::from(size.width)
+                && position.y >= 0.0
+                && position.y < f64::from(CONTROLS_HEIGHT)
+            {
                 1.0
             } else {
                 0.0
@@ -165,6 +156,9 @@ impl WindowChrome {
     }
 
     pub fn hit_target(&self, size: PhysicalSize<u32>, cell_width: u32, now: Instant) -> HitTarget {
+        if self.native_decorations {
+            return HitTarget::Content;
+        }
         let Some(position) = self.pointer else {
             return HitTarget::Content;
         };
@@ -172,13 +166,8 @@ impl WindowChrome {
         if let Some(direction) = resize_direction(position, size) {
             return HitTarget::Resize(direction);
         }
-        if self.opacity(now) > 0.12 {
-            if let Some(rect) = button_rects(size)
-                .into_iter()
-                .find(|rect| rect.contains(position))
-            {
-                return HitTarget::Button(rect.button);
-            }
+        if let Some(button) = self.hovered_button(size, now) {
+            return HitTarget::Button(button);
         }
         if position.y < f64::from(cell_width) && position.x < f64::from(Self::controls_left(size)) {
             return HitTarget::Drag;
@@ -201,7 +190,20 @@ impl WindowChrome {
     }
 
     pub fn button_rects(size: PhysicalSize<u32>) -> [ButtonRect; 3] {
-        button_rects(size)
+        let total_width = BUTTON_WIDTH * 3 + BUTTON_GAP * 2;
+        let start_x = size.width.saturating_sub(total_width + BUTTON_RIGHT_INSET);
+        let buttons = [
+            ChromeButton::Minimize,
+            ChromeButton::Maximize,
+            ChromeButton::Close,
+        ];
+        std::array::from_fn(|index| ButtonRect {
+            button: buttons[index],
+            x: start_x + index as u32 * (BUTTON_WIDTH + BUTTON_GAP),
+            y: (CONTROLS_HEIGHT - BUTTON_HEIGHT) / 2,
+            width: BUTTON_WIDTH,
+            height: BUTTON_HEIGHT,
+        })
     }
 
     pub fn controls_left(size: PhysicalSize<u32>) -> u32 {
@@ -213,7 +215,7 @@ impl WindowChrome {
             return None;
         }
         let position = self.pointer?;
-        button_rects(size)
+        Self::button_rects(size)
             .into_iter()
             .find(|rect| rect.contains(position))
             .map(|rect| rect.button)
@@ -236,90 +238,6 @@ impl WindowChrome {
         self.last_drag_click = Some((now, position));
         false
     }
-
-    #[cfg(target_os = "macos")]
-    pub fn begin_manual_resize(&mut self, direction: ResizeDirection, window: &Window) -> bool {
-        let Some(cursor) = self.pointer else {
-            return false;
-        };
-        let Ok(position) = window.outer_position() else {
-            return false;
-        };
-        let size = window.inner_size();
-        self.manual_resize = Some(ManualResize {
-            direction,
-            start_pointer: PhysicalPosition::new(
-                f64::from(position.x) + cursor.x,
-                f64::from(position.y) + cursor.y,
-            ),
-            start_position: position,
-            start_size: size,
-        });
-        true
-    }
-
-    #[cfg(not(target_os = "macos"))]
-    pub fn begin_manual_resize(&mut self, _direction: ResizeDirection, _window: &Window) -> bool {
-        false
-    }
-
-    #[cfg(target_os = "macos")]
-    pub fn update_manual_resize(&self, local_cursor: PhysicalPosition<f64>, window: &Window) {
-        let Some(resize) = &self.manual_resize else {
-            return;
-        };
-        let Ok(current_position) = window.outer_position() else {
-            return;
-        };
-        let pointer_x = f64::from(current_position.x) + local_cursor.x;
-        let pointer_y = f64::from(current_position.y) + local_cursor.y;
-        let delta_x = (pointer_x - resize.start_pointer.x).round() as i32;
-        let delta_y = (pointer_y - resize.start_pointer.y).round() as i32;
-        let mut x = resize.start_position.x;
-        let mut y = resize.start_position.y;
-        let mut width = resize.start_size.width as i32;
-        let mut height = resize.start_size.height as i32;
-
-        if matches!(
-            resize.direction,
-            ResizeDirection::West | ResizeDirection::NorthWest | ResizeDirection::SouthWest
-        ) {
-            width = (width - delta_x).max(MANUAL_RESIZE_MIN_WIDTH as i32);
-            x = resize.start_position.x + resize.start_size.width as i32 - width;
-        } else if matches!(
-            resize.direction,
-            ResizeDirection::East | ResizeDirection::NorthEast | ResizeDirection::SouthEast
-        ) {
-            width = (width + delta_x).max(MANUAL_RESIZE_MIN_WIDTH as i32);
-        }
-
-        if matches!(
-            resize.direction,
-            ResizeDirection::North | ResizeDirection::NorthWest | ResizeDirection::NorthEast
-        ) {
-            height = (height - delta_y).max(MANUAL_RESIZE_MIN_HEIGHT as i32);
-            y = resize.start_position.y + resize.start_size.height as i32 - height;
-        } else if matches!(
-            resize.direction,
-            ResizeDirection::South | ResizeDirection::SouthWest | ResizeDirection::SouthEast
-        ) {
-            height = (height + delta_y).max(MANUAL_RESIZE_MIN_HEIGHT as i32);
-        }
-
-        window.set_outer_position(PhysicalPosition::new(x, y));
-        let _ = window.request_inner_size(PhysicalSize::new(width as u32, height as u32));
-    }
-
-    #[cfg(not(target_os = "macos"))]
-    pub fn update_manual_resize(&self, _local_cursor: PhysicalPosition<f64>, _window: &Window) {}
-
-    #[cfg(target_os = "macos")]
-    pub fn end_manual_resize(&mut self) {
-        self.manual_resize = None;
-    }
-
-    #[cfg(not(target_os = "macos"))]
-    pub fn end_manual_resize(&mut self) {}
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -425,42 +343,6 @@ pub fn terminal_cell(
     ))
 }
 
-fn in_hot_corner(position: PhysicalPosition<f64>, size: PhysicalSize<u32>) -> bool {
-    position.x >= f64::from(WindowChrome::controls_left(size))
-        && position.x < f64::from(size.width)
-        && position.y >= 0.0
-        && position.y < f64::from(CONTROLS_HEIGHT)
-}
-
-fn button_rects(size: PhysicalSize<u32>) -> [ButtonRect; 3] {
-    let total_width = BUTTON_WIDTH * 3 + BUTTON_GAP * 2;
-    let start_x = size.width.saturating_sub(total_width + BUTTON_RIGHT_INSET);
-    let y = (CONTROLS_HEIGHT - BUTTON_HEIGHT) / 2;
-    [
-        ButtonRect {
-            button: ChromeButton::Minimize,
-            x: start_x,
-            y,
-            width: BUTTON_WIDTH,
-            height: BUTTON_HEIGHT,
-        },
-        ButtonRect {
-            button: ChromeButton::Maximize,
-            x: start_x + BUTTON_WIDTH + BUTTON_GAP,
-            y,
-            width: BUTTON_WIDTH,
-            height: BUTTON_HEIGHT,
-        },
-        ButtonRect {
-            button: ChromeButton::Close,
-            x: start_x + (BUTTON_WIDTH + BUTTON_GAP) * 2,
-            y,
-            width: BUTTON_WIDTH,
-            height: BUTTON_HEIGHT,
-        },
-    ]
-}
-
 fn resize_direction(
     position: PhysicalPosition<f64>,
     size: PhysicalSize<u32>,
@@ -493,7 +375,7 @@ mod tests {
 
     #[test]
     fn exposes_all_eight_resize_directions() {
-        let chrome = WindowChrome::new(Instant::now());
+        let chrome = WindowChrome::new(Instant::now(), false);
         let points = [
             ((0.0, 0.0), ResizeDirection::NorthWest),
             ((400.0, 0.0), ResizeDirection::North),
@@ -507,7 +389,7 @@ mod tests {
 
         for ((x, y), expected) in points {
             let now = Instant::now();
-            let mut chrome = WindowChrome::new(now);
+            let mut chrome = WindowChrome::new(now, false);
             chrome.cursor_moved(PhysicalPosition::new(x, y), size(), now);
             assert_eq!(
                 chrome.hit_target(size(), 12, now),
@@ -521,7 +403,7 @@ mod tests {
     #[test]
     fn top_padding_drags_without_blocking_the_first_terminal_row() {
         let now = Instant::now();
-        let mut chrome = WindowChrome::new(now);
+        let mut chrome = WindowChrome::new(now, false);
         chrome.cursor_moved(PhysicalPosition::new(300.0, 10.0), size(), now);
         assert_eq!(chrome.hit_target(size(), 12, now), HitTarget::Drag);
 
@@ -533,7 +415,7 @@ mod tests {
     #[test]
     fn hot_corner_controls_fade_and_cannot_be_clicked_when_hidden() {
         let now = Instant::now();
-        let mut chrome = WindowChrome::new(now);
+        let mut chrome = WindowChrome::new(now, false);
         let rect = WindowChrome::button_rects(size())[0];
         let pointer = PhysicalPosition::new(
             f64::from(rect.x + rect.width / 2),
@@ -557,9 +439,22 @@ mod tests {
     }
 
     #[test]
+    fn native_titlebar_leaves_the_terminal_content_interactive() {
+        let now = Instant::now();
+        let mut chrome = WindowChrome::new(now, true);
+        chrome.cursor_moved(PhysicalPosition::new(780.0, 1.0), size(), now);
+        let after_fade = now + Duration::from_millis(FADE_MS);
+        assert_eq!(chrome.opacity(after_fade), 0.0);
+        assert_eq!(
+            chrome.hit_target(size(), 18, after_fade),
+            HitTarget::Content
+        );
+    }
+
+    #[test]
     fn double_click_on_drag_strip_is_detected() {
         let now = Instant::now();
-        let mut chrome = WindowChrome::new(now);
+        let mut chrome = WindowChrome::new(now, false);
         chrome.cursor_moved(PhysicalPosition::new(300.0, 10.0), size(), now);
 
         assert!(!chrome.drag_click_is_double(now));

@@ -4,6 +4,7 @@ use std::path::Path;
 use std::thread;
 
 use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
+use winit::dpi::PhysicalSize;
 use winit::event_loop::EventLoopProxy;
 
 pub enum UserEvent {
@@ -30,29 +31,43 @@ pub fn resolve_shell(configured_shell: Option<&str>) -> String {
         .ok()
         .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "/bin/sh".to_owned())
+        .unwrap_or_else(|| {
+            #[cfg(target_os = "macos")]
+            return CommandBuilder::new_default_prog().get_shell();
+            #[cfg(not(target_os = "macos"))]
+            "/bin/sh".to_owned()
+        })
 }
 
 impl PtySession {
     pub fn new(
         cols: u16,
         rows: u16,
+        pixels: PhysicalSize<u32>,
         configured_shell: Option<&str>,
         proxy: EventLoopProxy<UserEvent>,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         let system = native_pty_system();
-        let pair = system.openpty(PtySize {
-            rows,
-            cols,
-            pixel_width: cols.saturating_mul(8),
-            pixel_height: rows.saturating_mul(8),
-        })?;
+        let pair = system.openpty(pty_size(cols, rows, pixels))?;
 
         let shell = resolve_shell(configured_shell);
-        let mut command = CommandBuilder::new(&shell);
+        // Finder supplies a minimal environment. Login shells load the user's PATH and profile.
+        let mut command = if cfg!(target_os = "macos") && Path::new(&shell).is_absolute() {
+            CommandBuilder::new_default_prog()
+        } else {
+            CommandBuilder::new(&shell)
+        };
         command.env("TERM", "xterm-256color");
         command.env("COLORTERM", "truecolor");
         command.env("SHELL", &shell);
+        #[cfg(target_os = "macos")]
+        if env::current_exe().is_ok_and(|exe| {
+            exe.ancestors()
+                .any(|path| path.extension().is_some_and(|ext| ext == "app"))
+        }) {
+            // Launcher output preferences do not apply to this new interactive terminal.
+            command.env_remove("NO_COLOR");
+        }
 
         let child = pair.slave.spawn_command(command)?;
         drop(pair.slave);
@@ -97,15 +112,19 @@ impl PtySession {
         &mut self,
         cols: u16,
         rows: u16,
-        pixels: winit::dpi::PhysicalSize<u32>,
+        pixels: PhysicalSize<u32>,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        self.master.resize(PtySize {
-            rows,
-            cols,
-            pixel_width: pixels.width.min(u16::MAX as u32) as u16,
-            pixel_height: pixels.height.min(u16::MAX as u32) as u16,
-        })?;
+        self.master.resize(pty_size(cols, rows, pixels))?;
         Ok(())
+    }
+}
+
+fn pty_size(cols: u16, rows: u16, pixels: PhysicalSize<u32>) -> PtySize {
+    PtySize {
+        rows,
+        cols,
+        pixel_width: pixels.width.min(u16::MAX as u32) as u16,
+        pixel_height: pixels.height.min(u16::MAX as u32) as u16,
     }
 }
 

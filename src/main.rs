@@ -1,3 +1,5 @@
+#[cfg(target_os = "macos")]
+mod macos;
 mod palette;
 mod pty;
 mod render;
@@ -10,6 +12,12 @@ mod window_chrome;
 
 const TERMINAL_DOUBLE_CLICK_MS: u64 = 450;
 const SELECTION_SCROLL_INTERVAL: Duration = Duration::from_millis(50);
+const MACOS: bool = cfg!(target_os = "macos");
+const APP_SHORTCUT_MODIFIER: ModifiersState = if cfg!(target_os = "macos") {
+    ModifiersState::SUPER
+} else {
+    ModifiersState::CONTROL
+};
 
 use std::error::Error;
 use std::sync::Arc;
@@ -26,10 +34,12 @@ use window_chrome::{
     content_grid, scrollbar_rect, terminal_cell, ChromeButton, HitTarget, ScrollbarRect,
     WindowChrome, TRANSPARENT,
 };
-use winit::dpi::{PhysicalPosition, PhysicalSize, Size};
+use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize, Size};
 use winit::event::{ElementState, Event, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ControlFlow, EventLoopBuilder};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
+#[cfg(target_os = "macos")]
+use winit::platform::macos::WindowBuilderExtMacOS;
 use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
 #[cfg(target_os = "linux")]
 use winit::platform::{wayland::WindowBuilderExtWayland, x11::WindowBuilderExtX11};
@@ -41,33 +51,42 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build()?;
     let app_icon = Icon::from_rgba(include_bytes!("../assets/app-icon.rgba").to_vec(), 256, 256)?;
-    let mut window_builder = WindowBuilder::new()
+    let window_builder = WindowBuilder::new()
         .with_title("Ferrite")
         .with_window_icon(Some(app_icon))
-        .with_decorations(false)
-        .with_transparent(TRANSPARENT)
-        .with_inner_size(Size::Physical(PhysicalSize::new(
-            settings.window_width,
-            settings.window_height,
-        )));
+        .with_decorations(MACOS)
+        .with_transparent(!MACOS && TRANSPARENT)
+        .with_inner_size(configured_window_size(&settings));
+    #[cfg(target_os = "macos")]
+    let window_builder = window_builder
+        .with_titlebar_transparent(true)
+        .with_min_inner_size(LogicalSize::new(
+            settings::MIN_WINDOW_WIDTH,
+            settings::MIN_WINDOW_HEIGHT,
+        ));
     #[cfg(target_os = "linux")]
-    {
-        // Wayland associates running windows with their desktop entry by app ID.
-        window_builder = WindowBuilderExtWayland::with_name(window_builder, "ferrite", "Ferrite");
-        window_builder = WindowBuilderExtX11::with_name(window_builder, "Ferrite", "ferrite");
-    }
+    // Wayland associates running windows with their desktop entry by app ID.
+    let window_builder = WindowBuilderExtX11::with_name(
+        WindowBuilderExtWayland::with_name(window_builder, "ferrite", "Ferrite"),
+        "Ferrite",
+        "ferrite",
+    );
     let window = Arc::new(window_builder.build(&event_loop)?);
+    #[cfg(target_os = "macos")]
+    macos::apply_window_theme(&window, settings.theme());
 
     let mut surface = WindowSurface::new(window.clone())?;
 
     let mut renderer = Renderer::new();
-    renderer.apply_font_settings(&settings, &fonts);
+    let scale_factor = display_scale(&window);
+    renderer.apply_font_settings(&settings, &fonts, scale_factor);
 
-    let mut chrome = WindowChrome::new(Instant::now());
+    let mut chrome = WindowChrome::new(Instant::now(), MACOS);
     let shells = discover_shells();
     let mut palette = CommandPalette::with_shells(shells);
     let proxy = event_loop.create_proxy();
     let initial_size = window.inner_size();
+    palette.set_viewport(initial_size, scale_factor);
     let (cols, rows) = content_grid(initial_size, renderer.cell_size());
     let mut terminal = Terminal::new(cols, rows);
     terminal.set_scrollback_limit(settings.scrollback_limit);
@@ -75,6 +94,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut session = PtySession::new(
         cols as u16,
         rows as u16,
+        initial_size,
         settings.default_shell.as_deref(),
         proxy.clone(),
     )?;
@@ -180,15 +200,20 @@ fn main() -> Result<(), Box<dyn Error>> {
             WindowEvent::Focused(false) => {
                 selection.finish();
             }
+            WindowEvent::ScaleFactorChanged { scale_factor, .. } if MACOS => {
+                let size = window.inner_size();
+                palette.set_viewport(size, scale_factor);
+                renderer.apply_font_settings(&settings, &fonts, scale_factor);
+                resize_terminal(&mut terminal, &mut session, &renderer, size);
+                selection.clear();
+                window.request_redraw();
+            }
             WindowEvent::Resized(size) => {
                 if size.width > 0 && size.height > 0 {
-                    let (cols, rows) = content_grid(size, renderer.cell_size());
-                    terminal.resize(cols, rows);
+                    palette.set_viewport(size, display_scale(&window));
+                    resize_terminal(&mut terminal, &mut session, &renderer, size);
                     selection.clear();
                     last_terminal_click = None;
-                    if let Err(error) = session.resize(cols as u16, rows as u16, size) {
-                        eprintln!("Could not resize PTY: {error}");
-                    }
                     window.request_redraw();
                 }
             }
@@ -222,7 +247,6 @@ fn main() -> Result<(), Box<dyn Error>> {
                     }
                 }
 
-                chrome.update_manual_resize(position, &window);
                 let now = Instant::now();
                 chrome.cursor_moved(position, size, now);
                 let modes = terminal.mouse_modes();
@@ -295,9 +319,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                     match target_hit {
                         HitTarget::Resize(direction) => {
                             if let Err(error) = window.drag_resize_window(direction) {
-                                if !chrome.begin_manual_resize(direction, &window) {
-                                    eprintln!("Could not start window resize: {error}");
-                                }
+                                eprintln!("Could not start window resize: {error}");
                             }
                             return;
                         }
@@ -373,7 +395,6 @@ fn main() -> Result<(), Box<dyn Error>> {
                 if button == MouseButton::Left && state == ElementState::Released {
                     let was_dragging_scrollbar = scrollbar_drag.is_some();
                     scrollbar_drag = None;
-                    chrome.end_manual_resize();
                     if was_dragging_scrollbar {
                         window.request_redraw();
                         return;
@@ -554,7 +575,17 @@ fn main() -> Result<(), Box<dyn Error>> {
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
                 last_terminal_click = None;
                 let key_no_mod = event.key_without_modifiers();
-                if palette.update_dialog().is_some() {
+                if MACOS
+                    && modifiers == ModifiersState::SUPER
+                    && matches!(&key_no_mod, Key::Character(key) if key.eq_ignore_ascii_case("w"))
+                {
+                    target.exit();
+                } else if MACOS
+                    && modifiers == ModifiersState::SUPER
+                    && matches!(&key_no_mod, Key::Character(key) if key.eq_ignore_ascii_case("m"))
+                {
+                    window.set_minimized(true);
+                } else if palette.update_dialog().is_some() {
                     if !event.repeat
                         && !modifiers.control_key()
                         && !modifiers.alt_key()
@@ -565,7 +596,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                         }
                         window.request_redraw();
                     }
-                } else if is_fullscreen_shortcut(&event.logical_key, modifiers) {
+                } else if is_fullscreen_shortcut(&key_no_mod, modifiers) {
                     if window.fullscreen().is_some() {
                         window.set_fullscreen(None);
                     } else {
@@ -671,10 +702,12 @@ fn main() -> Result<(), Box<dyn Error>> {
                 }
             }
             WindowEvent::RedrawRequested => {
-                let corner_radius = if window.is_maximized() || window.fullscreen().is_some() {
-                    0
-                } else {
+                let use_custom_corners =
+                    !MACOS && !window.is_maximized() && window.fullscreen().is_none();
+                let corner_radius = if use_custom_corners {
                     settings.corner_radius
+                } else {
+                    0
                 };
                 let ctx = FrameContext {
                     terminal: &terminal,
@@ -705,6 +738,37 @@ fn main() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+fn display_scale(window: &winit::window::Window) -> f64 {
+    if MACOS {
+        window.scale_factor()
+    } else {
+        1.0
+    }
+}
+
+fn configured_window_size(settings: &Settings) -> Size {
+    if MACOS {
+        LogicalSize::new(settings.window_width, settings.window_height).into()
+    } else {
+        PhysicalSize::new(settings.window_width, settings.window_height).into()
+    }
+}
+
+fn resize_terminal(
+    terminal: &mut Terminal,
+    session: &mut PtySession,
+    renderer: &Renderer,
+    size: PhysicalSize<u32>,
+) {
+    if size.width > 0 && size.height > 0 {
+        let (cols, rows) = content_grid(size, renderer.cell_size());
+        terminal.resize(cols, rows);
+        if let Err(error) = session.resize(cols as u16, rows as u16, size) {
+            eprintln!("Could not resize PTY: {error}");
+        }
+    }
+}
+
 fn apply_palette_outcome(
     outcome: PaletteOutcome,
     settings: &mut Settings,
@@ -715,17 +779,12 @@ fn apply_palette_outcome(
     window: &winit::window::Window,
 ) {
     if outcome.settings_changed {
+        #[cfg(target_os = "macos")]
+        macos::apply_window_theme(window, settings.theme());
         terminal.set_scrollback_limit(settings.scrollback_limit);
         terminal.set_scroll_on_output(settings.scroll_on_output);
-        if renderer.apply_font_settings(settings, fonts) {
-            let size = window.inner_size();
-            if size.width > 0 && size.height > 0 {
-                let (cols, rows) = content_grid(size, renderer.cell_size());
-                terminal.resize(cols, rows);
-                if let Err(error) = session.resize(cols as u16, rows as u16, size) {
-                    eprintln!("Could not resize PTY: {error}");
-                }
-            }
+        if renderer.apply_font_settings(settings, fonts, display_scale(window)) {
+            resize_terminal(terminal, session, renderer, window.inner_size());
         }
         if outcome.save_settings {
             settings.save();
@@ -741,22 +800,16 @@ fn apply_palette_outcome(
     if let Some(cmd) = outcome.window_command {
         match cmd {
             WindowCommand::UseCurrentSize => {
-                let size = window.inner_size();
+                let size: LogicalSize<u32> = window.inner_size().to_logical(display_scale(window));
                 settings.set_window_size(size.width, size.height);
                 settings.save();
             }
             WindowCommand::ResizeToDefault => {
                 if !window.is_maximized() && window.fullscreen().is_none() {
-                    let target_size =
-                        PhysicalSize::new(settings.window_width, settings.window_height);
-                    if let Some(applied) = window.request_inner_size(target_size) {
-                        if applied.width > 0 && applied.height > 0 {
-                            let (cols, rows) = content_grid(applied, renderer.cell_size());
-                            terminal.resize(cols, rows);
-                            if let Err(error) = session.resize(cols as u16, rows as u16, applied) {
-                                eprintln!("Could not resize PTY: {error}");
-                            }
-                        }
+                    if let Some(applied) =
+                        window.request_inner_size(configured_window_size(settings))
+                    {
+                        resize_terminal(terminal, session, renderer, applied);
                     }
                 }
             }
@@ -822,7 +875,12 @@ fn clipboard_shortcut(
     key_no_mod: &Key,
     modifiers: ModifiersState,
 ) -> Option<ClipboardAction> {
-    if modifiers != (ModifiersState::CONTROL | ModifiersState::SHIFT) {
+    let clipboard_modifier = if MACOS {
+        APP_SHORTCUT_MODIFIER
+    } else {
+        APP_SHORTCUT_MODIFIER | ModifiersState::SHIFT
+    };
+    if modifiers != clipboard_modifier {
         return None;
     }
     match control_byte(key).or_else(|| control_byte(key_no_mod)) {
@@ -895,11 +953,13 @@ fn is_command_palette_shortcut(
     key_without_modifiers: &Key,
     modifiers: ModifiersState,
 ) -> bool {
-    if !modifiers.control_key()
-        || !modifiers.shift_key()
-        || modifiers.alt_key()
-        || modifiers.super_key()
+    if cfg!(target_os = "macos")
+        && modifiers == ModifiersState::SUPER
+        && matches!(key_without_modifiers, Key::Character(value) if value == ",")
     {
+        return true;
+    }
+    if modifiers != APP_SHORTCUT_MODIFIER | ModifiersState::SHIFT {
         return false;
     }
     let matches_p = |key: &Key| matches!(key, Key::Character(value) if value.eq_ignore_ascii_case("p") || value == "\x10");
@@ -911,7 +971,7 @@ fn font_zoom_shortcut(
     key_without_modifiers: &Key,
     modifiers: ModifiersState,
 ) -> Option<i32> {
-    if !modifiers.control_key() || modifiers.alt_key() || modifiers.super_key() {
+    if modifiers.difference(ModifiersState::SHIFT) != APP_SHORTCUT_MODIFIER {
         return None;
     }
     let is_char = |ch: &str| {
@@ -973,10 +1033,9 @@ fn scroll_shortcut_action(key: &Key, modifiers: ModifiersState) -> Option<Scroll
 }
 
 fn is_fullscreen_shortcut(key: &Key, modifiers: ModifiersState) -> bool {
-    modifiers.super_key()
-        && modifiers.shift_key()
-        && !modifiers.control_key()
-        && !modifiers.alt_key()
+    (modifiers == ModifiersState::SUPER | ModifiersState::SHIFT
+        || (cfg!(target_os = "macos")
+            && modifiers == ModifiersState::SUPER | ModifiersState::CONTROL))
         && matches!(key, Key::Character(value) if value.eq_ignore_ascii_case("f"))
 }
 
@@ -1018,6 +1077,9 @@ fn key_bytes(
     modifiers: ModifiersState,
     in_alt_screen: bool,
 ) -> Option<Vec<u8>> {
+    if cfg!(target_os = "macos") && modifiers.super_key() {
+        return None;
+    }
     let mod_code = xterm_modifier(modifiers);
     match key {
         Key::Named(NamedKey::Enter) => {
@@ -1268,16 +1330,20 @@ mod tests {
     }
 
     #[test]
-    fn clipboard_shortcuts_require_shift_and_leave_plain_control_keys_for_the_pty() {
+    fn clipboard_shortcuts_recognize_platform_keys_and_preserve_terminal_control_keys() {
         let c = Key::Character("c".into());
         let v = Key::Character("v".into());
-        let ctrl_shift = ModifiersState::CONTROL | ModifiersState::SHIFT;
+        let modifiers = if MACOS {
+            ModifiersState::SUPER
+        } else {
+            ModifiersState::CONTROL | ModifiersState::SHIFT
+        };
         assert_eq!(
-            clipboard_shortcut(&Key::Character("\x03".into()), &c, ctrl_shift),
+            clipboard_shortcut(&Key::Character("\x03".into()), &c, modifiers),
             Some(ClipboardAction::Copy)
         );
         assert_eq!(
-            clipboard_shortcut(&Key::Character("V".into()), &v, ctrl_shift),
+            clipboard_shortcut(&Key::Character("V".into()), &v, modifiers),
             Some(ClipboardAction::Paste)
         );
         for (key, byte) in [(&c, 3), (&v, 22)] {
@@ -1288,9 +1354,33 @@ mod tests {
             );
         }
         assert_eq!(
-            clipboard_shortcut(&c, &c, ModifiersState::CONTROL | ModifiersState::ALT),
+            clipboard_shortcut(&c, &c, modifiers | ModifiersState::ALT),
             None
         );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_command_shortcuts_preserve_terminal_control_keys() {
+        let c = Key::Character("c".into());
+        let v = Key::Character("v".into());
+        let comma = Key::Character(",".into());
+
+        assert_eq!(clipboard_shortcut(&c, &c, ModifiersState::CONTROL), None);
+        assert_eq!(clipboard_shortcut(&v, &v, ModifiersState::CONTROL), None);
+        assert_eq!(
+            key_bytes(&c, &c, None, ModifiersState::CONTROL, false),
+            Some(vec![3])
+        );
+        assert_eq!(
+            key_bytes(&c, &c, Some("c"), ModifiersState::SUPER, false),
+            None
+        );
+        assert!(is_command_palette_shortcut(
+            &comma,
+            &comma,
+            ModifiersState::SUPER
+        ));
     }
 
     #[test]
@@ -1506,32 +1596,32 @@ mod tests {
     }
 
     #[test]
-    fn command_palette_shortcut_matches_ctrl_shift_p_only() {
-        let ctrl_shift = ModifiersState::CONTROL | ModifiersState::SHIFT;
+    fn command_palette_shortcut_matches_platform_modifier_with_shift_p() {
+        let app_shift = APP_SHORTCUT_MODIFIER | ModifiersState::SHIFT;
         assert!(is_command_palette_shortcut(
             &Key::Character("P".into()),
             &Key::Character("p".into()),
-            ctrl_shift
+            app_shift
         ));
         assert!(is_command_palette_shortcut(
             &Key::Character("p".into()),
             &Key::Character("p".into()),
-            ctrl_shift
+            app_shift
         ));
         assert!(is_command_palette_shortcut(
             &Key::Character("\x10".into()),
             &Key::Character("p".into()),
-            ctrl_shift
+            app_shift
         ));
         assert!(!is_command_palette_shortcut(
             &Key::Character("p".into()),
             &Key::Character("p".into()),
-            ModifiersState::CONTROL
+            APP_SHORTCUT_MODIFIER
         ));
         assert!(!is_command_palette_shortcut(
             &Key::Character("P".into()),
             &Key::Character("p".into()),
-            ctrl_shift | ModifiersState::SUPER
+            app_shift | ModifiersState::ALT
         ));
     }
 
