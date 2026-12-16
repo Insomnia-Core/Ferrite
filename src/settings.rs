@@ -546,14 +546,65 @@ impl Settings {
     }
 
     pub fn save(&self) {
-        let Some(path) = config_path() else {
-            return;
-        };
-        if let Some(parent) = path.parent() {
-            let _ = fs::create_dir_all(parent);
+        if let Some(path) = config_path() {
+            // Another window may have checked for updates since this one opened.
+            let _ = edit_config(&path, |_, date| Some((self.serialize(), date.to_owned())));
         }
-        let _ = fs::write(path, self.serialize());
     }
+}
+
+pub fn claim_update_check(today: &str) -> bool {
+    let Some(path) = config_path() else {
+        return false;
+    };
+    claim_update_check_at(&path, today)
+}
+
+fn claim_update_check_at(path: &Path, today: &str) -> bool {
+    edit_config(path, |settings, date| {
+        (date != today).then(|| (settings, today.to_owned()))
+    })
+    .unwrap_or(false)
+}
+
+// Serialize concurrent launches and settings saves, without rewriting user
+// preferences or comments just to record a check.
+fn edit_config(
+    path: &Path,
+    edit: impl FnOnce(String, &str) -> Option<(String, String)>,
+) -> std::io::Result<bool> {
+    let dir = path.parent().unwrap();
+    fs::create_dir_all(dir)?;
+    let lock = fs::File::options()
+        .create(true)
+        .append(true)
+        .open(dir.join("config.lock"))?;
+    lock.lock()?;
+    let content = match fs::read_to_string(path) {
+        Ok(content) => content,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(error) => return Err(error),
+    };
+    let mut settings = String::new();
+    let mut date = "";
+    for line in content.lines() {
+        if let Some((key, value)) = line.split_once('=') {
+            if key.trim() == "last_update_check" {
+                date = value.trim();
+                continue;
+            }
+        }
+        settings.push_str(line);
+        settings.push('\n');
+    }
+    let Some((mut settings, date)) = edit(settings, date) else {
+        return Ok(false);
+    };
+    if !date.is_empty() {
+        settings.push_str(&format!("last_update_check={date}\n"));
+    }
+    fs::write(path, settings)?;
+    Ok(true)
 }
 
 fn step_preset<T: Copy + Ord>(presets: &[T], current: T, delta: isize) -> T {
@@ -895,6 +946,32 @@ pub fn discover_shells() -> Vec<ShellOption> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn concurrent_launches_check_once_per_day_and_preserve_settings() {
+        let dir = env::temp_dir().join(format!("ferrite-update-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("config");
+        fs::write(&path, "# my settings\nfont_size=24\n").unwrap();
+        std::thread::scope(|scope| {
+            let launches: Vec<_> = (0..4)
+                .map(|_| scope.spawn(|| claim_update_check_at(&path, "2026-12-16")))
+                .collect();
+            let checks = launches
+                .into_iter()
+                .map(|t| t.join().unwrap())
+                .filter(|v| *v)
+                .count();
+            assert_eq!(checks, 1);
+        });
+        assert!(claim_update_check_at(&path, "2026-12-17"));
+        assert!(!claim_update_check_at(&path, "2026-12-17"));
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "# my settings\nfont_size=24\nlast_update_check=2026-12-17\n"
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn settings_parse_and_serialize_round_trip() {

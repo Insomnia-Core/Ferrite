@@ -5,6 +5,7 @@ mod selection;
 mod settings;
 mod surface;
 mod terminal;
+mod update;
 mod window_chrome;
 
 const TERMINAL_DOUBLE_CLICK_MS: u64 = 450;
@@ -13,7 +14,7 @@ use std::error::Error;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use palette::{CommandPalette, PaletteOutcome, ScrollCommand, WindowCommand};
+use palette::{CommandPalette, PaletteOutcome, ScrollCommand, UpdateDialog, WindowCommand};
 use pty::{PtySession, UserEvent};
 use render::{FrameContext, Renderer};
 use selection::{CellPosition, TextSelection};
@@ -74,8 +75,10 @@ fn main() -> Result<(), Box<dyn Error>> {
         cols as u16,
         rows as u16,
         settings.default_shell.as_deref(),
-        proxy,
+        proxy.clone(),
     )?;
+    update::check(proxy.clone());
+    let mut pending_update = None;
     let mut modifiers = ModifiersState::empty();
     let mut mouse_buttons = MouseButtons::default();
     let mut selection = TextSelection::default();
@@ -94,6 +97,17 @@ fn main() -> Result<(), Box<dyn Error>> {
         match event {
             Event::AboutToWait => {
                 let now = Instant::now();
+                if !palette.is_open()
+                    && !mouse_buttons.any()
+                    && !selection.is_dragging()
+                    && scrollbar_drag.is_none()
+                {
+                    if let Some(dialog) = pending_update.take() {
+                        palette.show_update(dialog);
+                        scrollbar_hovered = false;
+                        window.request_redraw();
+                    }
+                }
                 if next_animation_frame.is_some_and(|deadline| now >= deadline) {
                     next_animation_frame = None;
                     window.request_redraw();
@@ -121,6 +135,12 @@ fn main() -> Result<(), Box<dyn Error>> {
                     ));
                 }
                 window.request_redraw();
+            }
+            Event::UserEvent(UserEvent::UpdateAvailable(version)) => {
+                pending_update = Some(UpdateDialog::Available(version));
+            }
+            Event::UserEvent(UserEvent::UpdateFinished(success)) => {
+                pending_update = Some(UpdateDialog::Finished(success));
             }
             Event::UserEvent(UserEvent::Exited) => target.exit(),
             Event::WindowEvent { window_id, event } if window_id == window.id() => match event {
@@ -175,7 +195,11 @@ fn main() -> Result<(), Box<dyn Error>> {
 
                     if palette.is_open() {
                         scrollbar_hovered = false;
-                        palette.handle_pointer_move(position, size, &settings, &fonts);
+                        if palette.update_dialog().is_some() {
+                            palette.update_pointer(position, size, false);
+                        } else {
+                            palette.handle_pointer_move(position, size, &settings, &fonts);
+                        }
                         window.set_cursor_icon(if target_hit == HitTarget::Content {
                             CursorIcon::Default
                         } else {
@@ -265,6 +289,15 @@ fn main() -> Result<(), Box<dyn Error>> {
                             HitTarget::Content => {
                                 if palette.is_open() {
                                     if let Some(position) = chrome.pointer() {
+                                        if palette.update_dialog().is_some() {
+                                            if let Some(version) =
+                                                palette.update_pointer(position, size, true)
+                                            {
+                                                update::install(version, proxy.clone());
+                                            }
+                                            window.request_redraw();
+                                            return;
+                                        }
                                         let outcome = palette.handle_click(
                                             position,
                                             size,
@@ -417,6 +450,9 @@ fn main() -> Result<(), Box<dyn Error>> {
                     }
                 }
                 WindowEvent::MouseWheel { delta, .. } => {
+                    if palette.update_dialog().is_some() {
+                        return;
+                    }
                     if palette.is_open() {
                         let delta_lines = match delta {
                             MouseScrollDelta::LineDelta(_, y) if y > 0.0 => y.ceil() as isize,
@@ -495,7 +531,18 @@ fn main() -> Result<(), Box<dyn Error>> {
                 {
                     last_terminal_click = None;
                     let key_no_mod = event.key_without_modifiers();
-                    if is_fullscreen_shortcut(&event.logical_key, modifiers) {
+                    if palette.update_dialog().is_some() {
+                        if !event.repeat
+                            && !modifiers.control_key()
+                            && !modifiers.alt_key()
+                            && !modifiers.super_key()
+                        {
+                            if let Some(version) = palette.update_key(&event.logical_key) {
+                                update::install(version, proxy.clone());
+                            }
+                            window.request_redraw();
+                        }
+                    } else if is_fullscreen_shortcut(&event.logical_key, modifiers) {
                         if window.fullscreen().is_some() {
                             window.set_fullscreen(None);
                         } else {

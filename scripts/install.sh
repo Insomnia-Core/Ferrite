@@ -7,7 +7,7 @@ die() {
 }
 
 download() {
-    curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 15 "$@"
+    curl -qfsSL --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 300 "$@"
 }
 
 main() {
@@ -17,16 +17,21 @@ main() {
     command -v sha256sum >/dev/null || die "sha256sum is required."
 
     releases=https://github.com/Insomnia-Core/Ferrite/releases
-    latest=$(download -o /dev/null -w '%{url_effective}' "$releases/latest") \
-        || die "could not find the latest release."
-    tag=${latest#"$releases/tag/"}
+    if [ "$#" -gt 0 ]; then
+        # The in-app updater passes the exact release approved by the user.
+        tag=$1
+    else
+        latest=$(download -o /dev/null -w '%{url_effective}' "$releases/latest") \
+            || die "could not find the latest release."
+        tag=${latest#"$releases/tag/"}
+    fi
     printf '%s\n' "$tag" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$' \
-        || die "unexpected release URL: $latest"
+        || die "unexpected release tag: $tag"
     asset="Ferrite-${tag#v}-x86_64.AppImage"
     asset_url="$releases/download/$tag/$asset"
 
-    bin_dir="$HOME/.local/bin"
-    binary="$bin_dir/ferrite"
+    binary=${2:-"$HOME/.local/bin/ferrite"}
+    bin_dir=$(dirname -- "$binary")
     data_home=${XDG_DATA_HOME:-"$HOME/.local/share"}
     applications_dir="$data_home/applications"
     icons_dir="$data_home/icons/hicolor/256x256/apps"
@@ -45,6 +50,11 @@ main() {
         || die "the AppImage did not match the release checksum."
 
     chmod 755 "$staging/$asset"
+    if [ "$#" -eq 2 ]; then
+        # A running AppImage can be replaced by rename without unmounting it.
+        mv -fT "$staging/$asset" "$binary"
+        exit 0
+    fi
     (cd "$staging" && "./$asset" --appimage-extract >/dev/null)
     appdir="$staging/squashfs-root"
 

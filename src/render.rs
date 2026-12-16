@@ -442,7 +442,11 @@ impl Renderer {
     ) {
         let theme = settings.theme();
         let rows = palette.rows(settings, fonts);
-        let layout = PaletteLayout::compute(size, rows.len(), palette.view().is_root());
+        let update = palette.update_dialog();
+        let layout = match update {
+            Some(dialog) => dialog.layout(size),
+            None => PaletteLayout::compute(size, rows.len(), palette.view().is_root()),
+        };
 
         {
             let mut canvas = Canvas {
@@ -489,70 +493,104 @@ impl Renderer {
             );
         }
 
-        // Search prompt & query
-        let breadcrumb = palette.view().breadcrumb();
-        let breadcrumb_w = self.measure_ui_text(breadcrumb, UI_TEXT_SIZE);
-        let search_text_x = layout.search.x as usize + 10;
-        let search_text_y = layout.search.y as usize;
-        let search_text_h = layout.search.height as usize;
-        self.draw_ui_text_centered_y(
-            pixels,
-            pixel_width,
-            pixel_height,
-            search_text_x,
-            search_text_y,
-            search_text_h,
-            breadcrumb_w + 4,
-            breadcrumb,
-            UI_TEXT_SIZE,
-            theme.palette_accent,
-        );
-
-        let query_x = search_text_x + breadcrumb_w + 8;
-        let query_max_w =
-            (layout.search.x as usize + layout.search.width as usize).saturating_sub(query_x + 12);
-        if palette.query().is_empty() {
+        if let Some(dialog) = update {
+            let message = dialog.message();
+            let width = layout.search.width.saturating_sub(20) as usize;
+            let lines = if self.measure_ui_text(&message, UI_TEXT_SIZE) > width {
+                message
+                    .split_once(". ")
+                    .map(|(a, b)| [&message[..a.len() + 1], b])
+            } else {
+                None
+            };
+            let single = [message.as_str()];
+            let lines = lines
+                .as_ref()
+                .map_or(single.as_slice(), |pair| pair.as_slice());
+            let height = layout.search.height as usize / lines.len();
+            for (i, line) in lines.iter().enumerate() {
+                self.draw_ui_text_centered_y(
+                    pixels,
+                    pixel_width,
+                    pixel_height,
+                    layout.search.x as usize + 10,
+                    layout.search.y as usize + i * height,
+                    height,
+                    width,
+                    line,
+                    if lines.len() == 1 {
+                        UI_TEXT_SIZE
+                    } else {
+                        UI_SMALL_SIZE
+                    },
+                    theme.fg,
+                );
+            }
+        } else {
+            // Search prompt & query
+            let breadcrumb = palette.view().breadcrumb();
+            let breadcrumb_w = self.measure_ui_text(breadcrumb, UI_TEXT_SIZE);
+            let search_text_x = layout.search.x as usize + 10;
+            let search_text_y = layout.search.y as usize;
+            let search_text_h = layout.search.height as usize;
             self.draw_ui_text_centered_y(
                 pixels,
                 pixel_width,
                 pixel_height,
-                query_x,
+                search_text_x,
                 search_text_y,
                 search_text_h,
-                query_max_w,
-                "Search theme, font, scrolling, window settings...",
+                breadcrumb_w + 4,
+                breadcrumb,
                 UI_TEXT_SIZE,
-                theme.palette_muted,
-            );
-        } else {
-            let drawn_w = self.draw_ui_text_centered_y(
-                pixels,
-                pixel_width,
-                pixel_height,
-                query_x,
-                search_text_y,
-                search_text_h,
-                query_max_w,
-                palette.query(),
-                UI_TEXT_SIZE,
-                theme.fg,
-            );
-            let mut canvas = Canvas {
-                pixels,
-                width: pixel_width,
-                height: pixel_height,
-            };
-            let caret_x = (query_x + drawn_w + 2).min(query_x + query_max_w);
-            canvas.fill_rect_alpha(
-                caret_x,
-                search_text_y + 8,
-                2,
-                search_text_h.saturating_sub(16),
                 theme.palette_accent,
-                235,
             );
-        }
 
+            let query_x = search_text_x + breadcrumb_w + 8;
+            let query_max_w = (layout.search.x as usize + layout.search.width as usize)
+                .saturating_sub(query_x + 12);
+            if palette.query().is_empty() {
+                self.draw_ui_text_centered_y(
+                    pixels,
+                    pixel_width,
+                    pixel_height,
+                    query_x,
+                    search_text_y,
+                    search_text_h,
+                    query_max_w,
+                    "Search theme, font, scrolling, window settings...",
+                    UI_TEXT_SIZE,
+                    theme.palette_muted,
+                );
+            } else {
+                let drawn_w = self.draw_ui_text_centered_y(
+                    pixels,
+                    pixel_width,
+                    pixel_height,
+                    query_x,
+                    search_text_y,
+                    search_text_h,
+                    query_max_w,
+                    palette.query(),
+                    UI_TEXT_SIZE,
+                    theme.fg,
+                );
+                let mut canvas = Canvas {
+                    pixels,
+                    width: pixel_width,
+                    height: pixel_height,
+                };
+                let caret_x = (query_x + drawn_w + 2).min(query_x + query_max_w);
+                canvas.fill_rect_alpha(
+                    caret_x,
+                    search_text_y + 8,
+                    2,
+                    search_text_h.saturating_sub(16),
+                    theme.palette_accent,
+                    235,
+                );
+            }
+        }
         // Category tabs
         if let Some(tabs) = layout.tabs {
             for (cat, rect) in tabs {
@@ -668,7 +706,7 @@ impl Renderer {
                 let right_edge = (rect.x + rect.width) as usize;
 
                 // Category badge in Root view
-                if palette.view().is_root() && rect.width >= 300 {
+                if update.is_none() && palette.view().is_root() && rect.width >= 300 {
                     let badge = match row.category {
                         PaletteCategory::Theme => "Theme",
                         PaletteCategory::Font => "Font",
@@ -841,7 +879,9 @@ impl Renderer {
         }
 
         // Footer hints
-        let hint = if palette.view().is_root() {
+        let hint = if update.is_some() {
+            "Up/Dn Select  Enter Confirm  Esc Close"
+        } else if palette.view().is_root() {
             "Up/Dn Nav  Lt/Rt Adjust  Enter Open  Tab Filter  Esc Close"
         } else {
             "Up/Dn Preview  Enter Apply  Esc Back"

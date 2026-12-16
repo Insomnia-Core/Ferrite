@@ -491,6 +491,35 @@ impl PaletteLayout {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum UpdateDialog {
+    Available(String),
+    Finished(bool),
+}
+
+impl UpdateDialog {
+    pub fn message(&self) -> String {
+        match self {
+            Self::Available(version) => {
+                format!("New update available (Ferrite {version}). Install now?")
+            }
+            Self::Finished(true) => "Update installed. Reopen Ferrite to use it.".into(),
+            Self::Finished(false) => "Update failed. Please try again later.".into(),
+        }
+    }
+
+    pub fn choices(&self) -> &'static [&'static str] {
+        match self {
+            Self::Available(_) => &["Yes", "No"],
+            Self::Finished(_) => &["OK"],
+        }
+    }
+
+    pub fn layout(&self, size: PhysicalSize<u32>) -> PaletteLayout {
+        PaletteLayout::compute(size, self.choices().len(), false)
+    }
+}
+
 pub struct CommandPalette {
     open: bool,
     backdrop_transition: Option<BackdropTransition>,
@@ -502,6 +531,7 @@ pub struct CommandPalette {
     hovered_row: Option<usize>,
     hovered_tab: Option<PaletteCategory>,
     shells: Vec<ShellOption>,
+    update: Option<UpdateDialog>,
 }
 
 impl Default for CommandPalette {
@@ -527,11 +557,62 @@ impl CommandPalette {
             hovered_row: None,
             hovered_tab: None,
             shells,
+            update: None,
         }
     }
 
     pub fn is_open(&self) -> bool {
         self.open
+    }
+
+    pub fn update_dialog(&self) -> Option<&UpdateDialog> {
+        self.update.as_ref()
+    }
+
+    pub fn show_update(&mut self, update: UpdateDialog) {
+        self.open();
+        self.selected = update.choices().len() - 1;
+        self.update = Some(update);
+    }
+
+    fn answer_update(&mut self, choice: usize) -> Option<String> {
+        let dialog = self.update.take()?;
+        self.set_open(false, Instant::now());
+        match dialog {
+            UpdateDialog::Available(version) if choice == 0 => Some(version),
+            _ => None,
+        }
+    }
+
+    pub fn update_key(&mut self, key: &Key) -> Option<String> {
+        let count = self.update.as_ref()?.choices().len();
+        match key {
+            Key::Named(NamedKey::Escape) => self.answer_update(1),
+            Key::Named(NamedKey::Enter) => self.answer_update(self.selected),
+            Key::Named(NamedKey::ArrowUp | NamedKey::ArrowDown | NamedKey::Tab) => {
+                self.selected = (self.selected + 1) % count;
+                None
+            }
+            Key::Character(c) if c.eq_ignore_ascii_case("y") => self.answer_update(0),
+            Key::Character(c) if c.eq_ignore_ascii_case("n") => self.answer_update(1),
+            _ => None,
+        }
+    }
+
+    pub fn update_pointer(
+        &mut self,
+        pos: PhysicalPosition<f64>,
+        size: PhysicalSize<u32>,
+        click: bool,
+    ) -> Option<String> {
+        let dialog = self.update.as_ref()?;
+        let layout = dialog.layout(size);
+        self.hovered_row =
+            (0..dialog.choices().len()).find(|index| layout.row_rect(*index).contains(pos));
+        if click {
+            return self.answer_update(self.hovered_row?);
+        }
+        None
     }
 
     pub fn backdrop_amount(&self, now: Instant) -> f32 {
@@ -627,6 +708,20 @@ impl CommandPalette {
     }
 
     pub fn rows(&self, settings: &Settings, fonts: &[FontOption]) -> Vec<PaletteRow> {
+        if let Some(dialog) = &self.update {
+            return dialog
+                .choices()
+                .iter()
+                .map(|choice| PaletteRow {
+                    category: PaletteCategory::All,
+                    title: choice.to_string(),
+                    value: None,
+                    adjustable: false,
+                    active: false,
+                    swatches: None,
+                })
+                .collect();
+        }
         self.filtered_entries(settings, fonts)
             .into_iter()
             .map(|(_, row)| row)
@@ -1673,6 +1768,39 @@ mod tests {
     use super::*;
     use crate::settings::BUNDLED_FONT_NAME;
     use std::path::PathBuf;
+
+    #[test]
+    fn update_dialog_requires_an_affirmative_choice() {
+        let mut palette = CommandPalette::with_shells(vec![]);
+        let prompt = UpdateDialog::Available("1.0.3".into());
+        assert_eq!(
+            prompt.message(),
+            "New update available (Ferrite 1.0.3). Install now?"
+        );
+        palette.show_update(prompt);
+        assert_eq!(palette.update_key(&Key::Named(NamedKey::Enter)), None);
+        assert!(!palette.is_open());
+
+        palette.show_update(UpdateDialog::Available("1.0.3".into()));
+        palette.update_key(&Key::Named(NamedKey::ArrowUp));
+        assert_eq!(
+            palette.update_key(&Key::Named(NamedKey::Enter)).as_deref(),
+            Some("1.0.3")
+        );
+        assert!(!palette.is_open());
+
+        let size = PhysicalSize::new(500, 400);
+        for (index, accepted) in [(0, true), (1, false)] {
+            let dialog = UpdateDialog::Available("1.0.3".into());
+            let row = dialog.layout(size).row_rect(index);
+            palette.show_update(dialog);
+            let pos = PhysicalPosition::new(f64::from(row.x + 10), f64::from(row.y + 10));
+            assert_eq!(palette.update_pointer(pos, size, false), None);
+            assert!(palette.is_open());
+            assert_eq!(palette.update_pointer(pos, size, true).is_some(), accepted);
+            assert!(!palette.is_open());
+        }
+    }
 
     fn test_fonts() -> Vec<FontOption> {
         vec![

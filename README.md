@@ -47,6 +47,11 @@ curl -fsSL https://raw.githubusercontent.com/Insomnia-Core/Ferrite/main/scripts/
 Then open **Ferrite** from your applications menu or run `~/.local/bin/ferrite`.
 Running the installer again updates an existing installation.
 
+On the first launch each day, Ferrite checks GitHub for a newer release in
+the background. Choose **Yes** to install it for the next launch or **No**
+to skip it for the day. Ferrite records the local date as `last_update_check`
+in its [configuration file](#configuration).
+
 To run Ferrite without installing it, download `Ferrite-<version>-x86_64.AppImage` from the
 [latest Ferrite release](https://github.com/Insomnia-Core/Ferrite/releases/latest),
 then make it executable and run it:

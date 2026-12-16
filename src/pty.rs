@@ -9,6 +9,8 @@ use winit::event_loop::EventLoopProxy;
 pub enum UserEvent {
     Output(Vec<u8>),
     Exited,
+    UpdateAvailable(String),
+    UpdateFinished(bool),
 }
 
 pub struct PtySession {
