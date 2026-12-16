@@ -35,7 +35,7 @@ title bar uses the active terminal theme's background color.
 
 ## Installation
 
-The current release is [Ferrite v1.1.0](https://github.com/Insomnia-Core/Ferrite/releases/tag/v1.1.0).
+The current release is [Ferrite v1.1.1](https://github.com/Insomnia-Core/Ferrite/releases/tag/v1.1.1).
 
 ### Linux
 
@@ -48,13 +48,13 @@ curl -fsSL https://raw.githubusercontent.com/Insomnia-Core/Ferrite/main/scripts/
 Then open **Ferrite** from your applications menu or run `~/.local/bin/ferrite`.
 Running the installer again updates an existing installation.
 
-To run Ferrite without installing it, download `Ferrite-1.1.0-x86_64.AppImage` from the
+To run Ferrite without installing it, download `Ferrite-1.1.1-x86_64.AppImage` from the
 [latest Ferrite release](https://github.com/Insomnia-Core/Ferrite/releases/latest),
 then make it executable and run it:
 
 ```sh
-chmod +x Ferrite-1.1.0-x86_64.AppImage
-./Ferrite-1.1.0-x86_64.AppImage
+chmod +x Ferrite-1.1.1-x86_64.AppImage
+./Ferrite-1.1.1-x86_64.AppImage
 ```
 
 Ferrite requires an x86_64 Linux desktop.
@@ -100,8 +100,8 @@ check is stored as `last_update_check` in the [configuration file](#configuratio
   whole word, and right-click to copy what you selected (or to paste).
 - **Make it yours** — change the colors (9 built-in themes), font and text
   size, scrolling behavior, and window size in the settings palette. Your
-  choices are remembered for next time. Ferrite Dark uses a navy background
-  and colored ANSI output. Fresh macOS installs use the bundled FiraCode Nerd
+  choices are remembered for next time. Ferrite Dark uses a near-black background
+  and a grayscale ANSI palette. Fresh macOS installs use the bundled FiraCode Nerd
   Font, which includes icons for shell prompts.
 - **Bigger or smaller text, instantly** — zoom the text in and out without
   opening any settings.
