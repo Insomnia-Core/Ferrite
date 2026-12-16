@@ -5,7 +5,7 @@
 
 **A lightweight, Rust-based terminal emulator for Linux**
 
-[![Release](https://img.shields.io/github/v/release/ThenulSahansa/Ferrite?style=flat-square)](https://github.com/ThenulSahansa/Ferrite/releases)
+[![Release](https://img.shields.io/github/v/release/Insomnia-Core/Ferrite?style=flat-square)](https://github.com/Insomnia-Core/Ferrite/releases)
 [![Platform](https://img.shields.io/badge/platform-Linux-blue.svg?style=flat-square)](#platform-support)
 </div>
 
@@ -39,7 +39,7 @@ borderless, and designed to feel at home on Linux desktops.
 ### Linux
 
 Download `Ferrite-<version>-x86_64.AppImage` from the
-[latest Ferrite release](https://github.com/ThenulSahansa/Ferrite/releases/latest),
+[latest Ferrite release](https://github.com/Insomnia-Core/Ferrite/releases/latest),
 then make it executable and run it:
 
 ```sh
@@ -180,4 +180,4 @@ Contributions are welcome. Before submitting a pull request:
 3. Describe the behavior changed and include screenshots for visual changes.
 
 For bug reports and feature requests, open a
-[GitHub issue](https://github.com/ThenulSahansa/Ferrite/issues).
+[GitHub issue](https://github.com/Insomnia-Core/Ferrite/issues).
