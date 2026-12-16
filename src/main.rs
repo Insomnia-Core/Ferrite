@@ -106,7 +106,12 @@ fn main() -> Result<(), Box<dyn Error>> {
                 );
             }
             Event::UserEvent(UserEvent::Output(bytes)) => {
-                terminal.feed(&bytes);
+                let replies = terminal.feed(&bytes);
+                if !replies.is_empty() {
+                    if let Err(error) = session.write(&replies) {
+                        eprintln!("Could not send terminal reply to PTY: {error}");
+                    }
+                }
                 if chrome.pointer().is_some() {
                     window.set_cursor_icon(chrome.cursor_icon(
                         window.inner_size(),

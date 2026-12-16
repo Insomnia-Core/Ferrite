@@ -90,10 +90,11 @@ impl Terminal {
         }
     }
 
-    pub fn feed(&mut self, bytes: &[u8]) {
+    pub fn feed(&mut self, bytes: &[u8]) -> Vec<u8> {
         for byte in bytes {
             self.parser.advance(&mut self.screen, *byte);
         }
+        std::mem::take(&mut self.screen.replies)
     }
 
     pub fn resize(&mut self, cols: usize, rows: usize) {
@@ -260,7 +261,9 @@ struct Screen {
     cursor_x: usize,
     cursor_y: usize,
     saved_cursor: (usize, usize),
+    cursor_visible: bool,
     wrap_pending: bool,
+    replies: Vec<u8>,
     foreground: TermColor,
     background: TermColor,
     bold: bool,
@@ -284,7 +287,9 @@ impl Screen {
             cursor_x: 0,
             cursor_y: 0,
             saved_cursor: (0, 0),
+            cursor_visible: true,
             wrap_pending: false,
+            replies: Vec::new(),
             foreground: TermColor::DefaultFg,
             background: TermColor::DefaultBg,
             bold: false,
@@ -317,6 +322,9 @@ impl Screen {
     }
 
     fn visible_cursor(&self) -> Option<(usize, usize)> {
+        if !self.cursor_visible {
+            return None;
+        }
         let offset = if self.alt_screen.is_some() {
             0
         } else {
@@ -651,6 +659,20 @@ impl Screen {
         let end = (self.cursor_x + count.max(1)).min(self.cols);
         self.clear_line_range(self.cursor_y, self.cursor_x, end);
     }
+
+    fn report_status(&mut self, prefix: &[u8], params: &[u16]) {
+        match (prefix, params) {
+            (b"", [5]) => self.replies.extend_from_slice(b"\x1b[0n"),
+            (b"" | b"?", [6]) => {
+                let prefix = if prefix == b"?" { "?" } else { "" };
+                let row = self.cursor_y + 1;
+                let col = self.cursor_x + 1;
+                self.replies
+                    .extend_from_slice(format!("\x1b[{prefix}{row};{col}R").as_bytes());
+            }
+            _ => {}
+        }
+    }
 }
 
 impl Perform for Screen {
@@ -683,10 +705,11 @@ impl Perform for Screen {
             return;
         }
         let params = Self::params(params);
-        if intermediates.contains(&b'?') && matches!(action, 'h' | 'l') {
+        if intermediates == b"?" && matches!(action, 'h' | 'l') {
             let enabled = action == 'h';
             for mode in &params {
                 match mode {
+                    25 => self.cursor_visible = enabled,
                     47 | 1047 | 1049 => {
                         if enabled {
                             self.enter_alt_screen();
@@ -702,6 +725,13 @@ impl Perform for Screen {
                     _ => {}
                 }
             }
+            return;
+        }
+        if action == 'n' {
+            self.report_status(intermediates, &params);
+            return;
+        }
+        if !intermediates.is_empty() {
             return;
         }
         match action {
@@ -747,14 +777,14 @@ impl Perform for Screen {
             'P' => self.edit_chars(Self::param_or(&params, 0, 1), false),
             'X' => self.erase_chars(Self::param_or(&params, 0, 1)),
             'm' => self.set_sgr(&params),
-            's' => self.saved_cursor = (self.cursor_x, self.cursor_y),
-            'u' => self.move_cursor(self.saved_cursor.0, self.saved_cursor.1),
+            's' if params == [0] => self.saved_cursor = (self.cursor_x, self.cursor_y),
+            'u' if params == [0] => self.move_cursor(self.saved_cursor.0, self.saved_cursor.1),
             _ => {}
         }
     }
 
-    fn esc_dispatch(&mut self, _intermediates: &[u8], ignore: bool, byte: u8) {
-        if ignore {
+    fn esc_dispatch(&mut self, intermediates: &[u8], ignore: bool, byte: u8) {
+        if ignore || !intermediates.is_empty() {
             return;
         }
         match byte {
@@ -771,6 +801,8 @@ impl Perform for Screen {
                 self.cells.fill(Cell::default());
                 self.cursor_x = 0;
                 self.cursor_y = 0;
+                self.saved_cursor = (0, 0);
+                self.cursor_visible = true;
                 self.wrap_pending = false;
                 self.foreground = TermColor::DefaultFg;
                 self.background = TermColor::DefaultBg;
@@ -857,6 +889,38 @@ mod tests {
         assert_eq!(terminal.cell(1, 0).ch, 'b');
         assert_eq!(terminal.cell(2, 0).ch, ' ');
         assert_eq!(terminal.cursor(), (2, 0));
+    }
+
+    #[test]
+    fn cursor_reports_use_live_coordinates_even_when_hidden_or_scrolled_back() {
+        let mut terminal = Terminal::new(16, 5);
+        terminal.feed(b"shell output\r\n\r\n\r\n\r\n\r\nprompt\r\n\x1b[?25l");
+        terminal.scroll_to_top();
+
+        assert_eq!(terminal.visible_cursor(), None);
+        assert!(terminal.feed(b"\x1b[6").is_empty());
+        assert_eq!(
+            terminal.feed(b"n\x1b[2;4H\x1b[?6n\x1b[5n"),
+            b"\x1b[5;1R\x1b[?2;4R\x1b[0n"
+        );
+        assert!(terminal.feed(b"\x1b[?25h").is_empty());
+        terminal.scroll_to_bottom();
+        assert_eq!(terminal.visible_cursor(), Some((3, 1)));
+    }
+
+    #[test]
+    fn keyboard_protocol_sequences_do_not_restore_the_saved_cursor() {
+        let mut terminal = Terminal::new(16, 5);
+        terminal.feed(b"old output\r\nshell prompt\r\n\x1b[?1049h");
+        terminal.feed(b"\x1b[>5u\x1b[?u");
+        terminal.feed(b"\x1b[<1u\x1b[?1049l\x1b[>4;2m\x1b[>5u\x1b[?u\x1b[Jlogo");
+
+        assert_eq!(terminal.cell(0, 0).ch, 'o');
+        assert_eq!(terminal.cell(0, 1).ch, 's');
+        assert_eq!(terminal.cell(0, 2).ch, 'l');
+
+        terminal.feed(b"\x1b[s\x1b[H\x1b[u");
+        assert_eq!(terminal.cursor(), (4, 2));
     }
 
     #[test]
