@@ -1,4 +1,5 @@
 use std::collections::VecDeque;
+use std::ops::Range;
 
 use vte::{Params, Parser, Perform};
 
@@ -252,6 +253,7 @@ struct SavedScreen {
     cursor_y: usize,
     saved_cursor: (usize, usize),
     wrap_pending: bool,
+    scroll_region: Range<usize>,
 }
 
 struct Screen {
@@ -273,6 +275,7 @@ struct Screen {
     scrollback_limit: usize,
     scroll_offset: usize,
     scroll_on_output: bool,
+    scroll_region: Range<usize>,
     alt_screen: Option<SavedScreen>,
 }
 
@@ -299,6 +302,7 @@ impl Screen {
             scrollback_limit: DEFAULT_SCROLLBACK_LIMIT,
             scroll_offset: 0,
             scroll_on_output: false,
+            scroll_region: 0..rows,
             alt_screen: None,
         }
     }
@@ -403,6 +407,7 @@ impl Screen {
             cursor_y: self.cursor_y,
             saved_cursor: self.saved_cursor,
             wrap_pending: self.wrap_pending,
+            scroll_region: std::mem::replace(&mut self.scroll_region, 0..self.rows),
         });
         self.cursor_x = 0;
         self.cursor_y = 0;
@@ -423,6 +428,7 @@ impl Screen {
         self.cursor_y = saved.cursor_y;
         self.saved_cursor = saved.saved_cursor;
         self.wrap_pending = saved.wrap_pending;
+        self.scroll_region = saved.scroll_region;
         self.scroll_offset = 0;
         self.resize(target_cols, target_rows);
     }
@@ -465,6 +471,7 @@ impl Screen {
         self.saved_cursor.0 = self.saved_cursor.0.min(cols - 1);
         self.saved_cursor.1 = self.saved_cursor.1.min(rows - 1);
         self.wrap_pending = false;
+        self.scroll_region = 0..rows;
         self.scroll_offset = self.scroll_offset.min(self.scrollback.len());
     }
 
@@ -494,15 +501,15 @@ impl Screen {
 
     fn line_feed(&mut self) {
         self.wrap_pending = false;
-        if self.cursor_y + 1 < self.rows {
-            self.cursor_y += 1;
-        } else {
+        if self.cursor_y + 1 == self.scroll_region.end {
             self.scroll_up();
+        } else {
+            self.cursor_y = (self.cursor_y + 1).min(self.rows - 1);
         }
     }
 
     fn scroll_up(&mut self) {
-        if self.alt_screen.is_none() && self.scrollback_limit > 0 {
+        if self.scroll_region.start == 0 && self.alt_screen.is_none() && self.scrollback_limit > 0 {
             let top_row = self.cells[..self.cols].to_vec();
             self.push_scrollback_line(top_row);
             if self.scroll_offset > 0 {
@@ -513,12 +520,21 @@ impl Screen {
                 }
             }
         }
-        if self.rows > 1 {
-            self.cells.copy_within(self.cols.., 0);
-        }
+        let start = self.scroll_region.start * self.cols;
+        let end = self.scroll_region.end * self.cols;
+        self.cells.copy_within(start + self.cols..end, start);
         let blank = self.blank_cell();
-        let last_row = (self.rows - 1) * self.cols;
-        self.cells[last_row..].fill(blank);
+        self.cells[end - self.cols..end].fill(blank);
+    }
+
+    fn set_scroll_region(&mut self, params: &[u16]) {
+        let top = Self::param_or(params, 0, 1) - 1;
+        let bottom = Self::param_or(params, 1, self.rows).min(self.rows);
+        if top >= bottom || (bottom - top == 1 && self.rows > 1) {
+            return;
+        }
+        self.scroll_region = top..bottom;
+        self.move_cursor(0, 0);
     }
 
     fn print_char(&mut self, ch: char) {
@@ -777,6 +793,7 @@ impl Perform for Screen {
             'P' => self.edit_chars(Self::param_or(&params, 0, 1), false),
             'X' => self.erase_chars(Self::param_or(&params, 0, 1)),
             'm' => self.set_sgr(&params),
+            'r' => self.set_scroll_region(&params),
             's' if params == [0] => self.saved_cursor = (self.cursor_x, self.cursor_y),
             'u' if params == [0] => self.move_cursor(self.saved_cursor.0, self.saved_cursor.1),
             _ => {}
@@ -804,6 +821,7 @@ impl Perform for Screen {
                 self.saved_cursor = (0, 0);
                 self.cursor_visible = true;
                 self.wrap_pending = false;
+                self.scroll_region = 0..self.rows;
                 self.foreground = TermColor::DefaultFg;
                 self.background = TermColor::DefaultBg;
                 self.bold = false;
@@ -981,6 +999,32 @@ mod tests {
         assert_eq!(terminal.cell(1, 0).ch, 'e');
         assert_eq!(terminal.cell(2, 0).ch, 'f');
         assert_eq!(terminal.cell(0, 1).ch, 'g');
+    }
+
+    #[test]
+    fn scroll_margins_keep_the_inline_footer_out_of_the_scrolling_region() {
+        let mut terminal = Terminal::new(8, 5);
+        terminal.feed(b"first\r\nsecond\r\nold\r\nfooter\r\ninput");
+        // An inline TUI appends its header at the bottom of the region above its input.
+        terminal.feed(b"\x1b[1;3r\x1b[3;1H\r\nmini\x1b[r");
+
+        assert_eq!(terminal.scrollback_len(), 1);
+        assert_eq!(terminal.cell(0, 0).ch, 's');
+        assert_eq!(terminal.cell(0, 1).ch, 'o');
+        assert_eq!(terminal.cell(0, 2).ch, 'm');
+        assert_eq!(terminal.cell(0, 3).ch, 'f');
+        assert_eq!(terminal.cell(0, 4).ch, 'i');
+        assert_eq!(terminal.cursor(), (0, 0));
+
+        terminal.feed(b"\x1b[2;4r\x1b[5;1H\n");
+        assert_eq!(terminal.cursor(), (0, 4));
+        terminal.feed(b"\x1b[4;1H\nnew");
+        assert_eq!(terminal.scrollback_len(), 1);
+        assert_eq!(terminal.cell(0, 0).ch, 's');
+        assert_eq!(terminal.cell(0, 1).ch, 'm');
+        assert_eq!(terminal.cell(0, 2).ch, 'f');
+        assert_eq!(terminal.cell(0, 3).ch, 'n');
+        assert_eq!(terminal.cell(0, 4).ch, 'i');
     }
 
     #[test]
