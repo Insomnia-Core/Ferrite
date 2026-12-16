@@ -689,7 +689,7 @@ impl Renderer {
                         alpha,
                         7,
                     );
-                    if is_selected {
+                    if is_selected && update.is_none() {
                         canvas.fill_rounded_rect_xywh(
                             rect.x as usize + 2,
                             rect.y as usize + 6,
