@@ -3,7 +3,7 @@ use std::ops::Range;
 
 use vte::{Params, Parser, Perform};
 
-use crate::selection::SelectionRange;
+use crate::selection::{CellPosition, SelectionRange};
 use crate::settings::Theme;
 
 const DEFAULT_SCROLLBACK_LIMIT: usize = 5000;
@@ -180,28 +180,50 @@ impl Terminal {
         self.screen.bracketed_paste
     }
 
+    pub fn buffer_position(&self, cell: CellPosition) -> CellPosition {
+        CellPosition {
+            row: cell.row + self.screen.viewport_top(),
+            ..cell
+        }
+    }
+
+    pub fn visible_selection(&self, range: SelectionRange) -> Option<SelectionRange> {
+        let top = self.screen.viewport_top();
+        let mut visible = range.clip_rows(top..top + self.rows(), self.cols())?;
+        visible.start.row -= top;
+        visible.end.row -= top;
+        Some(visible)
+    }
+
     pub fn selected_text(&self, range: SelectionRange) -> String {
-        let start_col = range.start.col.min(self.screen.cols - 1);
-        let start_row = range.start.row.min(self.screen.rows - 1);
-        let end_col = range.end.col.min(self.screen.cols - 1);
-        let end_row = range.end.row.min(self.screen.rows - 1);
+        let start = self.screen.buffer_top();
+        let history = if self.in_alt_screen() {
+            0
+        } else {
+            self.scrollback_len()
+        };
+        let Some(range) = range.clip_rows(start..start + history + self.rows(), self.cols()) else {
+            return String::new();
+        };
+        let start_col = range.start.col.min(self.cols() - 1);
+        let end_col = range.end.col.min(self.cols() - 1);
         let mut output = String::new();
 
-        for row in start_row..=end_row {
-            let first_col = if row == start_row { start_col } else { 0 };
-            let last_col = if row == end_row {
+        for row in range.start.row..=range.end.row {
+            let first_col = if row == range.start.row { start_col } else { 0 };
+            let last_col = if row == range.end.row {
                 end_col
             } else {
                 self.screen.cols - 1
             };
             let mut line = (first_col..=last_col)
-                .map(|col| self.screen.visible_cell(col, row).ch)
+                .map(|col| self.screen.buffer_cell(col, row - start).ch)
                 .collect::<String>();
             while line.ends_with(' ') {
                 line.pop();
             }
             output.push_str(&line);
-            if row < end_row {
+            if row < range.end.row {
                 output.push('\n');
             }
         }
@@ -209,10 +231,7 @@ impl Terminal {
         output
     }
 
-    pub fn word_range_at(
-        &self,
-        position: crate::selection::CellPosition,
-    ) -> Option<SelectionRange> {
+    pub fn word_range_at(&self, position: CellPosition) -> Option<SelectionRange> {
         if position.col >= self.screen.cols || position.row >= self.screen.rows {
             return None;
         }
@@ -233,14 +252,14 @@ impl Terminal {
             end_col += 1;
         }
         Some(SelectionRange::new(
-            crate::selection::CellPosition {
+            self.buffer_position(CellPosition {
                 col: start_col,
                 row: position.row,
-            },
-            crate::selection::CellPosition {
+            }),
+            self.buffer_position(CellPosition {
                 col: end_col,
                 row: position.row,
-            },
+            }),
         ))
     }
 }
@@ -272,6 +291,8 @@ struct Screen {
     mouse_modes: MouseModes,
     bracketed_paste: bool,
     scrollback: VecDeque<Vec<Cell>>,
+    // Keep buffer row numbers stable when old scrollback lines are dropped.
+    history_start: usize,
     scrollback_limit: usize,
     scroll_offset: usize,
     scroll_on_output: bool,
@@ -299,6 +320,7 @@ impl Screen {
             mouse_modes: MouseModes::default(),
             bracketed_paste: false,
             scrollback: VecDeque::new(),
+            history_start: 0,
             scrollback_limit: DEFAULT_SCROLLBACK_LIMIT,
             scroll_offset: 0,
             scroll_on_output: false,
@@ -311,16 +333,33 @@ impl Screen {
         if self.alt_screen.is_some() || self.scroll_offset == 0 {
             return self.cells[row * self.cols + col];
         }
-        let clamped_offset = self.scroll_offset.min(self.scrollback.len());
-        let start = self.scrollback.len() - clamped_offset;
-        let virtual_row = start + row;
-        if virtual_row < self.scrollback.len() {
-            self.scrollback[virtual_row]
-                .get(col)
-                .copied()
-                .unwrap_or_default()
+        self.buffer_cell(col, self.scrollback.len() - self.scroll_offset + row)
+    }
+
+    fn buffer_top(&self) -> usize {
+        if self.alt_screen.is_some() {
+            0
         } else {
-            let live_row = virtual_row - self.scrollback.len();
+            self.history_start
+        }
+    }
+
+    fn viewport_top(&self) -> usize {
+        if self.alt_screen.is_some() {
+            0
+        } else {
+            self.history_start + self.scrollback.len() - self.scroll_offset
+        }
+    }
+
+    fn buffer_cell(&self, col: usize, row: usize) -> Cell {
+        if self.alt_screen.is_some() {
+            return self.cells[row * self.cols + col];
+        }
+        if row < self.scrollback.len() {
+            self.scrollback[row].get(col).copied().unwrap_or_default()
+        } else {
+            let live_row = row - self.scrollback.len();
             self.cells[live_row * self.cols + col]
         }
     }
@@ -369,6 +408,7 @@ impl Screen {
     }
 
     fn clear_scrollback(&mut self) {
+        self.history_start += self.scrollback.len();
         self.scrollback.clear();
         self.scroll_offset = 0;
     }
@@ -377,17 +417,22 @@ impl Screen {
         self.scrollback_limit = limit;
         while self.scrollback.len() > limit {
             self.scrollback.pop_front();
+            self.history_start += 1;
         }
         self.scroll_offset = self.scroll_offset.min(self.scrollback.len());
     }
 
-    fn push_scrollback_line(&mut self, line: Vec<Cell>) {
+    fn push_scrollback_row(&mut self, row: usize) {
         if self.scrollback_limit == 0 {
+            self.history_start += 1;
             return;
         }
-        self.scrollback.push_back(line);
-        while self.scrollback.len() > self.scrollback_limit {
+        let start = row * self.cols;
+        self.scrollback
+            .push_back(self.cells[start..start + self.cols].to_vec());
+        if self.scrollback.len() > self.scrollback_limit {
             self.scrollback.pop_front();
+            self.history_start += 1;
         }
     }
 
@@ -447,9 +492,7 @@ impl Screen {
         };
         if overflow > 0 {
             for row in 0..overflow {
-                let start = row * self.cols;
-                let line = self.cells[start..start + self.cols].to_vec();
-                self.push_scrollback_line(line);
+                self.push_scrollback_row(row);
             }
         }
 
@@ -509,9 +552,8 @@ impl Screen {
     }
 
     fn scroll_up(&mut self) {
-        if self.scroll_region.start == 0 && self.alt_screen.is_none() && self.scrollback_limit > 0 {
-            let top_row = self.cells[..self.cols].to_vec();
-            self.push_scrollback_line(top_row);
+        if self.scroll_region.start == 0 && self.alt_screen.is_none() {
+            self.push_scrollback_row(0);
             if self.scroll_offset > 0 {
                 if self.scroll_on_output {
                     self.scroll_offset = 0;
@@ -971,6 +1013,24 @@ mod tests {
         );
 
         assert_eq!(terminal.selected_text(range), "ello\nworld");
+    }
+
+    #[test]
+    fn selection_keeps_its_rows_when_scrollback_evicts_old_lines() {
+        let mut terminal = Terminal::new(4, 2);
+        terminal.set_scrollback_limit(2);
+        terminal.feed(b"one\r\ntwo\r\ntri\r\nfour");
+        terminal.scroll_to_top();
+        let first = terminal.buffer_position(CellPosition { col: 1, row: 0 });
+        let last = terminal.buffer_position(CellPosition { col: 1, row: 1 });
+        let range = SelectionRange::new(first, last);
+        terminal.scroll_to_bottom();
+        assert_eq!(terminal.visible_selection(range), None);
+        assert_eq!(terminal.selected_text(range), "ne\ntw");
+        terminal.feed(b"\r\nfive");
+        assert_eq!(terminal.selected_text(range), "tw");
+        terminal.feed(b"\r\nsix");
+        assert_eq!(terminal.selected_text(range), "");
     }
 
     #[test]

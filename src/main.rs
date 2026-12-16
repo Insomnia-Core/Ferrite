@@ -9,6 +9,7 @@ mod update;
 mod window_chrome;
 
 const TERMINAL_DOUBLE_CLICK_MS: u64 = 450;
+const SELECTION_SCROLL_INTERVAL: Duration = Duration::from_millis(50);
 
 use std::error::Error;
 use std::sync::Arc;
@@ -91,6 +92,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut scrollbar_drag: Option<f64> = None;
     let mut scrollbar_hovered = false;
     let mut next_animation_frame = None;
+    let mut next_selection_scroll = None;
+    let mut selection_pointer = None;
 
     window.request_redraw();
     event_loop.run(move |event, target| match event {
@@ -114,12 +117,43 @@ fn main() -> Result<(), Box<dyn Error>> {
             if chrome.is_animating(now) || palette.is_backdrop_animating(now) {
                 next_animation_frame.get_or_insert(now + Duration::from_millis(16));
             }
+            let scroll = selection_pointer
+                .filter(|_| selection.is_dragging() && !palette.is_open())
+                .and_then(|position: PhysicalPosition<f64>| {
+                    let delta = selection_scroll_delta(position.y, renderer.cell_size(), &terminal);
+                    (delta != 0).then_some((position, delta))
+                });
+            if let Some((position, delta)) = scroll {
+                let deadline = next_selection_scroll.get_or_insert(now + SELECTION_SCROLL_INTERVAL);
+                if now >= *deadline {
+                    terminal.scroll_lines(delta);
+                    selection.extend(terminal.buffer_position(clamped_selection_cell(
+                        position,
+                        renderer.cell_size(),
+                        &terminal,
+                    )));
+                    last_terminal_click = None;
+                    *deadline = now + SELECTION_SCROLL_INTERVAL;
+                    window.request_redraw();
+                }
+            } else {
+                next_selection_scroll = None;
+            }
             target.set_control_flow(
-                next_animation_frame.map_or(ControlFlow::Wait, ControlFlow::WaitUntil),
+                next_animation_frame
+                    .into_iter()
+                    .chain(next_selection_scroll)
+                    .min()
+                    .map_or(ControlFlow::Wait, ControlFlow::WaitUntil),
             );
         }
         Event::UserEvent(UserEvent::Output(bytes)) => {
+            let was_alt_screen = terminal.in_alt_screen();
             let replies = terminal.feed(&bytes);
+            if was_alt_screen != terminal.in_alt_screen() {
+                selection.clear();
+                last_terminal_click = None;
+            }
             if !replies.is_empty() {
                 if let Err(error) = session.write(&replies) {
                     eprintln!("Could not send terminal reply to PTY: {error}");
@@ -143,6 +177,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         Event::UserEvent(UserEvent::Exited) => target.exit(),
         Event::WindowEvent { window_id, event } if window_id == window.id() => match event {
             WindowEvent::CloseRequested => target.exit(),
+            WindowEvent::Focused(false) => {
+                selection.finish();
+            }
             WindowEvent::Resized(size) => {
                 if size.width > 0 && size.height > 0 {
                     let (cols, rows) = content_grid(size, renderer.cell_size());
@@ -174,11 +211,12 @@ fn main() -> Result<(), Box<dyn Error>> {
                     }
                 }
                 if selection.is_dragging() && !palette.is_open() {
-                    selection.extend(clamped_selection_cell(
+                    selection_pointer = Some(position);
+                    selection.extend(terminal.buffer_position(clamped_selection_cell(
                         position,
                         renderer.cell_size(),
                         &terminal,
-                    ));
+                    )));
                     if selection.has_moved() {
                         last_terminal_click = None;
                     }
@@ -412,7 +450,8 @@ fn main() -> Result<(), Box<dyn Error>> {
                                 }
                             }
                             last_terminal_click = Some((now, cell));
-                            selection.begin(cell);
+                            selection_pointer = None;
+                            selection.begin(terminal.buffer_position(cell));
                             window.request_redraw();
                             return;
                         }
@@ -647,7 +686,9 @@ fn main() -> Result<(), Box<dyn Error>> {
                     settings: &settings,
                     fonts: &fonts,
                     palette: &palette,
-                    selection: selection.range(),
+                    selection: selection
+                        .range()
+                        .and_then(|range| terminal.visible_selection(range)),
                     scrollbar_active: !palette.is_open()
                         && (scrollbar_hovered || scrollbar_drag.is_some()),
                 };
@@ -751,6 +792,22 @@ fn clamped_selection_cell(
     CellPosition {
         col: col.clamp(0, terminal.cols().saturating_sub(1) as isize) as usize,
         row: row.clamp(0, terminal.rows().saturating_sub(1) as isize) as usize,
+    }
+}
+
+fn selection_scroll_delta(y: f64, cell_size: (u32, u32), terminal: &Terminal) -> isize {
+    if terminal.in_alt_screen() {
+        return 0;
+    }
+    let top = f64::from(cell_size.0);
+    let height = f64::from(cell_size.1);
+    let bottom = top + height * terminal.rows() as f64;
+    if y < top + height / 2.0 && terminal.scroll_offset() < terminal.scrollback_len() {
+        1
+    } else if y >= bottom - height / 2.0 && terminal.is_scrolled() {
+        -1
+    } else {
+        0
     }
 }
 
@@ -1180,6 +1237,35 @@ fn mouse_report(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn drag_scrolling_extends_selection_beyond_the_viewport_in_both_directions() {
+        let mut terminal = Terminal::new(8, 3);
+        terminal.feed(b"1\r\n2\r\n3\r\n4\r\n5\r\n6");
+        let cell_size = (10, 20);
+        let top = PhysicalPosition::new(10.0, 0.0);
+        let bottom = PhysicalPosition::new(20.0, 80.0);
+        for (from, to, delta) in [(bottom, top, 1), (top, bottom, -1)] {
+            let mut selection = TextSelection::default();
+            selection.begin(
+                terminal.buffer_position(clamped_selection_cell(from, cell_size, &terminal)),
+            );
+            for _ in 0..3 {
+                assert_eq!(selection_scroll_delta(to.y, cell_size, &terminal), delta);
+                terminal.scroll_lines(delta);
+                selection.extend(
+                    terminal.buffer_position(clamped_selection_cell(to, cell_size, &terminal)),
+                );
+            }
+            assert_eq!(selection_scroll_delta(to.y, cell_size, &terminal), 0);
+            let range = selection.range().unwrap();
+            assert_eq!(terminal.selected_text(range), "1\n2\n3\n4\n5\n6");
+            let visible = terminal.visible_selection(range).unwrap();
+            assert_eq!((visible.start.row, visible.end.row), (0, 2));
+        }
+        terminal.feed(b"\x1b[?1049h");
+        assert_eq!(selection_scroll_delta(top.y, cell_size, &terminal), 0);
+    }
 
     #[test]
     fn clipboard_shortcuts_require_shift_and_leave_plain_control_keys_for_the_pty() {

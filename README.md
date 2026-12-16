@@ -125,7 +125,7 @@ usual.
 
 | Action | What it does |
 | --- | --- |
-| Drag | Select text |
+| Drag | Select text; hold near the top or bottom to scroll while selecting |
 | Double-click text | Select a word |
 | Right-click | Copy the selected text, or paste if nothing is selected |
 | Hold `Shift` while dragging | Select text when a program is using the mouse |

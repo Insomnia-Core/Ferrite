@@ -1,3 +1,5 @@
+use std::ops::Range;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CellPosition {
     pub col: usize,
@@ -23,6 +25,29 @@ impl SelectionRange {
     pub fn contains(self, col: usize, row: usize) -> bool {
         let position = (row, col);
         position >= (self.start.row, self.start.col) && position <= (self.end.row, self.end.col)
+    }
+
+    pub fn clip_rows(self, rows: Range<usize>, cols: usize) -> Option<Self> {
+        if self.end.row < rows.start || self.start.row >= rows.end {
+            return None;
+        }
+        let start = if self.start.row < rows.start {
+            CellPosition {
+                col: 0,
+                row: rows.start,
+            }
+        } else {
+            self.start
+        };
+        let end = if self.end.row >= rows.end {
+            CellPosition {
+                col: cols - 1,
+                row: rows.end - 1,
+            }
+        } else {
+            self.end
+        };
+        Some(Self { start, end })
     }
 }
 
