@@ -199,7 +199,12 @@ impl Renderer {
             }
         }
 
-        // Pass 2: render glyphs, allowing Nerd Font icons to span into a trailing blank space cell.
+        // Pass 2: render text and grid-aligned graphics over the cell backgrounds.
+        let mut canvas = Canvas {
+            pixels,
+            width: pixel_width,
+            height: pixel_height,
+        };
         for row in 0..rows {
             for col in 0..cols {
                 let cell = ctx.terminal.visible_cell(col, row);
@@ -218,7 +223,16 @@ impl Renderer {
                 };
                 let left = cell_width + col * cell_width;
                 let top = cell_width + row * cell_height;
-
+                let geometry = CellGeometry {
+                    left,
+                    top,
+                    width: cell_width,
+                    height: cell_height,
+                    baseline,
+                };
+                if canvas.draw_grid_symbol(cell.ch, &geometry, foreground) {
+                    continue;
+                }
                 if is_nerd_font_icon(cell.ch) {
                     let can_span_two = col + 1 < cols
                         && cursor != Some((col, row))
@@ -233,11 +247,6 @@ impl Renderer {
                         };
                     let span_cells = if can_span_two { 2 } else { 1 };
                     let glyph = self.terminal_glyph(cell.ch, span_cells);
-                    let mut canvas = Canvas {
-                        pixels,
-                        width: pixel_width,
-                        height: pixel_height,
-                    };
                     canvas.draw_centered_glyph(
                         left,
                         top,
@@ -249,23 +258,7 @@ impl Renderer {
                     );
                 } else {
                     let glyph = self.terminal_glyph(cell.ch, 1);
-                    let mut canvas = Canvas {
-                        pixels,
-                        width: pixel_width,
-                        height: pixel_height,
-                    };
-                    canvas.draw_glyph(
-                        CellGeometry {
-                            left,
-                            top,
-                            width: cell_width,
-                            height: cell_height,
-                            baseline,
-                        },
-                        foreground,
-                        1.0,
-                        glyph,
-                    );
+                    canvas.draw_glyph(geometry, foreground, 1.0, glyph);
                 }
             }
         }
@@ -1024,6 +1017,45 @@ struct Canvas<'a> {
 }
 
 impl Canvas<'_> {
+    fn draw_grid_symbol(&mut self, ch: char, geometry: &CellGeometry, color: u32) -> bool {
+        let CellGeometry {
+            left,
+            top,
+            width,
+            height,
+            ..
+        } = *geometry;
+        let half = height.div_ceil(2);
+        let light = (width / 8).max(1);
+        let heavy = light * 2;
+        let (x, y, w, h) = match ch {
+            '▀' => (0, 0, width, half),
+            '▄' => (0, half, width, height - half),
+            '█' => (0, 0, width, height),
+            '─' | '━' => {
+                let stroke = if ch == '─' { light } else { heavy }.min(height);
+                (0, (height - stroke) / 2, width, stroke)
+            }
+            '│' | '┃' | '╵' | '╷' | '╹' | '╻' => {
+                let stroke = if matches!(ch, '┃' | '╹' | '╻') {
+                    heavy
+                } else {
+                    light
+                }
+                .min(width);
+                let (y, h) = match ch {
+                    '╵' | '╹' => (0, half),
+                    '╷' | '╻' => (half, height - half),
+                    _ => (0, height),
+                };
+                ((width - stroke) / 2, y, stroke, h)
+            }
+            _ => return false,
+        };
+        self.fill_rect(left + x, top + y, w, h, color);
+        true
+    }
+
     fn fill_rect(&mut self, left: usize, top: usize, width: usize, height: usize, color: u32) {
         let color = opaque(color);
         for y in 0..height {
@@ -1505,6 +1537,63 @@ mod tests {
         assert_eq!(blend(0xffffff, 0x000000, 0), 0xff000000);
         assert_eq!(blend(0xffffff, 0x000000, 255), 0xffffffff);
         assert_eq!(blend(0xffffff, 0x000000, 127), 0xff7f7f7f);
+    }
+
+    #[test]
+    fn tui_logo_blocks_and_borders_fill_their_cell_geometry() {
+        let mut renderer = Renderer::new();
+        let settings = Settings {
+            line_height_percent: 130,
+            ..Default::default()
+        };
+        renderer.apply_font_settings(&settings, &[]);
+        let (cell_w, cell_h) = renderer.cell_size();
+        let size = PhysicalSize::new(6 * cell_w, 2 * cell_h + 2 * cell_w);
+        let mut pixels = vec![0; (size.width * size.height) as usize];
+        let mut terminal = Terminal::new(4, 2);
+        terminal.feed("\x1b[?25l\x1b[31;44m▀▄█┃\r\n── ╹".as_bytes());
+        let now = Instant::now();
+        let ctx = FrameContext {
+            terminal: &terminal,
+            size,
+            chrome: &WindowChrome::new(now),
+            now,
+            maximized: false,
+            corner_radius: 0,
+            settings: &settings,
+            fonts: &[],
+            palette: &CommandPalette::new(),
+            selection: None,
+            scrollbar_active: false,
+        };
+        renderer.render_frame(
+            &mut pixels,
+            size.width as usize,
+            size.height as usize,
+            true,
+            &ctx,
+        );
+
+        let fg = opaque(settings.theme().ansi[1]);
+        let bg = opaque(settings.theme().ansi[4]);
+        let half = cell_h.div_ceil(2);
+        let at = |x, y| pixels[((y + cell_w) * size.width + x + cell_w) as usize];
+        for y in 0..cell_h {
+            let (top, bottom) = if y < half { (fg, bg) } else { (bg, fg) };
+            for x in 0..cell_w {
+                assert_eq!(at(x, y), top);
+                assert_eq!(at(cell_w + x, y), bottom);
+                assert_eq!(at(2 * cell_w + x, y), fg);
+            }
+        }
+        for y in 0..cell_h + half {
+            assert_eq!(at(3 * cell_w + cell_w / 2, y), fg);
+        }
+        assert_eq!(at(3 * cell_w + cell_w / 2, cell_h + half), bg);
+        let line_y = cell_h + (cell_h - (cell_w / 8).max(1)) / 2;
+        for x in 0..2 * cell_w {
+            assert_eq!(at(x, line_y), fg);
+        }
     }
 
     #[test]
