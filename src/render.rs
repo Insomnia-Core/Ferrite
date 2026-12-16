@@ -6,9 +6,11 @@ use std::time::Instant;
 use fontdue::{Font, FontSettings, Metrics};
 use winit::dpi::PhysicalSize;
 
-use crate::palette::{CommandPalette, PaletteCategory, PaletteLayout};
+use crate::palette::{CommandPalette, PaletteCategory};
 use crate::selection::SelectionRange;
-use crate::settings::{FontOption, Settings, BUNDLED_FONT_NAME, DEFAULT_FONT_SIZE};
+use crate::settings::{
+    FontOption, Settings, BUNDLED_FONT_NAME, DEFAULT_FONT_SIZE, JETBRAINS_MONO_NERD_FONT_NAME,
+};
 use crate::surface::WindowSurface;
 use crate::terminal::Terminal;
 use crate::window_chrome::{
@@ -86,9 +88,14 @@ impl Renderer {
         (self.cell_width as u32, self.cell_height as u32)
     }
 
-    pub fn apply_font_settings(&mut self, settings: &Settings, fonts: &[FontOption]) -> bool {
+    pub fn apply_font_settings(
+        &mut self,
+        settings: &Settings,
+        fonts: &[FontOption],
+        scale_factor: f64,
+    ) -> bool {
         let old_size = (self.cell_width, self.cell_height);
-        let new_font_size = settings.font_size as f32;
+        let new_font_size = settings.font_size as f32 * scale_factor as f32;
         let size_changed = (self.font_size - new_font_size).abs() > f32::EPSILON;
         let line_height_changed = self.line_height_percent != settings.line_height_percent;
         let family_changed = !self
@@ -100,9 +107,16 @@ impl Renderer {
                 .iter()
                 .find(|font| font.name.eq_ignore_ascii_case(&settings.font_family))
                 .and_then(|option| {
-                    let path = option.path.as_ref()?;
-                    let bytes = fs::read(path).ok()?;
-                    let font = Font::from_bytes(bytes, FontSettings::default()).ok()?;
+                    let font_settings = FontSettings::default();
+                    let font = match &option.path {
+                        Some(path) => Font::from_bytes(fs::read(path).ok()?, font_settings),
+                        None if option.name == JETBRAINS_MONO_NERD_FONT_NAME => Font::from_bytes(
+                            &include_bytes!("../assets/JetBrainsMonoNerdFont-Regular.ttf")[..],
+                            font_settings,
+                        ),
+                        None => return None,
+                    }
+                    .ok()?;
                     font.horizontal_line_metrics(new_font_size)?;
                     if font.metrics('M', new_font_size).advance_width <= 0.0 {
                         return None;
@@ -443,10 +457,11 @@ impl Renderer {
         let theme = settings.theme();
         let rows = palette.rows(settings, fonts);
         let update = palette.update_dialog();
-        let layout = match update {
-            Some(dialog) => dialog.layout(size),
-            None => PaletteLayout::compute(size, rows.len(), palette.view().is_root()),
-        };
+        let layout = palette.layout(size, rows.len());
+        let scale = if update.is_some() { 1 } else { palette.scale() };
+        let px = |points| points * scale as usize;
+        let text_size = UI_TEXT_SIZE * scale as f32;
+        let small_size = UI_SMALL_SIZE * scale as f32;
 
         {
             let mut canvas = Canvas {
@@ -461,7 +476,7 @@ impl Renderer {
                 layout.modal.height as usize,
                 theme.palette_bg,
                 255,
-                12,
+                12 * scale,
             );
             canvas.stroke_rounded_rect_xywh(
                 layout.modal.x as usize,
@@ -470,7 +485,7 @@ impl Renderer {
                 layout.modal.height as usize,
                 theme.border,
                 255,
-                12,
+                12 * scale,
             );
 
             canvas.fill_rounded_rect_xywh(
@@ -480,7 +495,7 @@ impl Renderer {
                 layout.search.height as usize,
                 theme.palette_surface,
                 255,
-                8,
+                8 * scale,
             );
             canvas.stroke_rounded_rect_xywh(
                 layout.search.x as usize,
@@ -489,14 +504,14 @@ impl Renderer {
                 layout.search.height as usize,
                 theme.palette_accent,
                 150,
-                8,
+                8 * scale,
             );
         }
 
         if let Some(dialog) = update {
             let message = dialog.message();
-            let width = layout.search.width.saturating_sub(20) as usize;
-            let lines = if self.measure_ui_text(&message, UI_TEXT_SIZE) > width {
+            let width = (layout.search.width as usize).saturating_sub(px(20));
+            let lines = if self.measure_ui_text(&message, text_size) > width {
                 message
                     .split_once(". ")
                     .map(|(a, b)| [&message[..a.len() + 1], b])
@@ -513,13 +528,13 @@ impl Renderer {
                     pixels,
                     pixel_width,
                     pixel_height,
-                    layout.search.x as usize + 10,
+                    layout.search.x as usize + px(10),
                     layout.search.y as usize + i * height,
                     height,
                     width,
                     line,
                     if lines.len() == 1 {
-                        UI_TEXT_SIZE
+                        text_size
                     } else {
                         UI_SMALL_SIZE
                     },
@@ -529,8 +544,8 @@ impl Renderer {
         } else {
             // Search prompt & query
             let breadcrumb = palette.view().breadcrumb();
-            let breadcrumb_w = self.measure_ui_text(breadcrumb, UI_TEXT_SIZE);
-            let search_text_x = layout.search.x as usize + 10;
+            let breadcrumb_w = self.measure_ui_text(breadcrumb, text_size);
+            let search_text_x = layout.search.x as usize + px(10);
             let search_text_y = layout.search.y as usize;
             let search_text_h = layout.search.height as usize;
             self.draw_ui_text_centered_y(
@@ -540,15 +555,15 @@ impl Renderer {
                 search_text_x,
                 search_text_y,
                 search_text_h,
-                breadcrumb_w + 4,
+                breadcrumb_w + px(4),
                 breadcrumb,
-                UI_TEXT_SIZE,
+                text_size,
                 theme.palette_accent,
             );
 
-            let query_x = search_text_x + breadcrumb_w + 8;
+            let query_x = search_text_x + breadcrumb_w + px(8);
             let query_max_w = (layout.search.x as usize + layout.search.width as usize)
-                .saturating_sub(query_x + 12);
+                .saturating_sub(query_x + px(12));
             if palette.query().is_empty() {
                 self.draw_ui_text_centered_y(
                     pixels,
@@ -558,8 +573,8 @@ impl Renderer {
                     search_text_y,
                     search_text_h,
                     query_max_w,
-                    "Search theme, font, scrolling, window settings...",
-                    UI_TEXT_SIZE,
+                    "Search settings…",
+                    text_size,
                     theme.palette_muted,
                 );
             } else {
@@ -572,7 +587,7 @@ impl Renderer {
                     search_text_h,
                     query_max_w,
                     palette.query(),
-                    UI_TEXT_SIZE,
+                    text_size,
                     theme.fg,
                 );
                 let mut canvas = Canvas {
@@ -580,12 +595,12 @@ impl Renderer {
                     width: pixel_width,
                     height: pixel_height,
                 };
-                let caret_x = (query_x + drawn_w + 2).min(query_x + query_max_w);
+                let caret_x = (query_x + drawn_w + px(2)).min(query_x + query_max_w);
                 canvas.fill_rect_alpha(
                     caret_x,
-                    search_text_y + 8,
-                    2,
-                    search_text_h.saturating_sub(16),
+                    search_text_y + px(8),
+                    px(2),
+                    search_text_h.saturating_sub(px(16)),
                     theme.palette_accent,
                     235,
                 );
@@ -620,11 +635,11 @@ impl Renderer {
                         rect.height as usize,
                         bg,
                         alpha,
-                        7,
+                        7 * scale,
                     );
                 }
                 let label = cat.label();
-                let label_w = self.measure_ui_text(label, UI_SMALL_SIZE);
+                let label_w = self.measure_ui_text(label, small_size);
                 let text_x = rect.x as usize + (rect.width as usize).saturating_sub(label_w) / 2;
                 self.draw_ui_text_centered_y(
                     pixels,
@@ -635,7 +650,7 @@ impl Renderer {
                     rect.height as usize,
                     rect.width as usize,
                     label,
-                    UI_SMALL_SIZE,
+                    small_size,
                     fg,
                 );
             }
@@ -643,18 +658,18 @@ impl Renderer {
 
         // Rows
         let has_list_scrollbar = rows.len() > layout.visible_rows;
-        let row_right_reserve = if has_list_scrollbar { 8 } else { 0 };
+        let row_right_reserve = if has_list_scrollbar { 8 * scale } else { 0 };
         if rows.is_empty() {
             self.draw_ui_text_centered_y(
                 pixels,
                 pixel_width,
                 pixel_height,
-                layout.list.x as usize + 12,
+                layout.list.x as usize + px(12),
                 layout.list.y as usize,
                 layout.row_height as usize,
                 layout.list.width as usize,
                 "No matching settings",
-                UI_TEXT_SIZE,
+                text_size,
                 theme.palette_muted,
             );
         } else {
@@ -687,83 +702,59 @@ impl Renderer {
                         rect.height as usize,
                         bg,
                         alpha,
-                        7,
+                        7 * scale,
                     );
                     if is_selected && update.is_none() {
                         canvas.fill_rounded_rect_xywh(
-                            rect.x as usize + 2,
-                            rect.y as usize + 6,
-                            3,
-                            (rect.height as usize).saturating_sub(12),
+                            rect.x as usize + px(2),
+                            rect.y as usize + px(6),
+                            px(3),
+                            (rect.height as usize).saturating_sub(px(12)),
                             theme.palette_accent,
                             255,
-                            2,
+                            2 * scale,
                         );
                     }
                 }
 
-                let mut left_x = rect.x as usize + 12;
+                let mut left_x = rect.x as usize + px(12);
                 let right_edge = (rect.x + rect.width) as usize;
-
-                // Category badge in Root view
-                if update.is_none() && palette.view().is_root() && rect.width >= 300 {
-                    let badge = match row.category {
-                        PaletteCategory::Theme => "Theme",
-                        PaletteCategory::Font => "Font",
-                        PaletteCategory::Scrolling => "Scroll",
-                        PaletteCategory::Window => "Window",
-                        PaletteCategory::All => "All",
-                    };
-                    let badge_w = self.measure_ui_text(badge, UI_SMALL_SIZE) + 12;
-                    let badge_h = 20_usize;
-                    let badge_y =
-                        rect.y as usize + (rect.height as usize).saturating_sub(badge_h) / 2;
-                    {
-                        let mut canvas = Canvas {
-                            pixels,
-                            width: pixel_width,
-                            height: pixel_height,
-                        };
-                        canvas.fill_rounded_rect_xywh(
-                            left_x,
-                            badge_y,
-                            badge_w,
-                            badge_h,
-                            theme.palette_surface,
-                            220,
-                            5,
-                        );
-                    }
+                if palette.view().is_root()
+                    && palette.category() == PaletteCategory::All
+                    && rect.width >= 400 * scale
+                {
+                    let label = row.category.label();
+                    let label_width = px(66);
                     self.draw_ui_text_centered_y(
                         pixels,
                         pixel_width,
                         pixel_height,
-                        left_x + 6,
-                        badge_y,
-                        badge_h,
-                        badge_w,
-                        badge,
-                        UI_SMALL_SIZE,
+                        left_x,
+                        rect.y as usize,
+                        rect.height as usize,
+                        label_width,
+                        label,
+                        small_size,
                         theme.palette_muted,
                     );
-                    left_x += badge_w + 10;
+                    left_x += label_width + px(8);
                 }
 
                 // Right-side swatches & value pill
-                let mut right_cursor = right_edge.saturating_sub(10);
+                let mut right_cursor = right_edge.saturating_sub(px(10));
                 if let Some(value) = &row.value {
                     let display = if row.adjustable {
                         format!("< {value} >")
                     } else {
                         value.clone()
                     };
-                    let text_w = self.measure_ui_text(&display, UI_SMALL_SIZE);
-                    let pill_w = text_w + 14;
-                    let pill_h = 22_usize;
+                    let text_w = self.measure_ui_text(&display, small_size);
+                    let pill_w = text_w + px(14);
+                    let pill_h = px(22);
                     let pill_x = right_cursor.saturating_sub(pill_w);
                     let pill_y =
                         rect.y as usize + (rect.height as usize).saturating_sub(pill_h) / 2;
-                    if pill_x > left_x + 40 {
+                    if pill_x > left_x + px(40) {
                         let (pill_bg, pill_fg) = if row.active {
                             (theme.palette_accent, contrasting_fg(theme.palette_accent))
                         } else {
@@ -776,31 +767,37 @@ impl Renderer {
                                 height: pixel_height,
                             };
                             canvas.fill_rounded_rect_xywh(
-                                pill_x, pill_y, pill_w, pill_h, pill_bg, 235, 6,
+                                pill_x,
+                                pill_y,
+                                pill_w,
+                                pill_h,
+                                pill_bg,
+                                235,
+                                6 * scale,
                             );
                         }
                         self.draw_ui_text_centered_y(
                             pixels,
                             pixel_width,
                             pixel_height,
-                            pill_x + 7,
+                            pill_x + px(7),
                             pill_y,
                             pill_h,
                             pill_w,
                             &display,
-                            UI_SMALL_SIZE,
+                            small_size,
                             pill_fg,
                         );
-                        right_cursor = pill_x.saturating_sub(8);
+                        right_cursor = pill_x.saturating_sub(px(8));
                     }
                 }
 
                 if let Some(swatches) = row.swatches {
-                    let swatch_size = 12_usize;
-                    let swatch_gap = 3_usize;
+                    let swatch_size = px(12);
+                    let swatch_gap = px(3);
                     let total_swatch_w =
                         swatches.len() * swatch_size + (swatches.len() - 1) * swatch_gap;
-                    if right_cursor > left_x + total_swatch_w + 40 {
+                    if right_cursor > left_x + total_swatch_w + px(40) {
                         let start_x = right_cursor - total_swatch_w;
                         let swatch_y = rect.y as usize
                             + (rect.height as usize).saturating_sub(swatch_size) / 2;
@@ -818,7 +815,7 @@ impl Renderer {
                                 swatch_size,
                                 *color,
                                 255,
-                                3,
+                                3 * scale,
                             );
                             canvas.stroke_rounded_rect_xywh(
                                 sx,
@@ -827,14 +824,14 @@ impl Renderer {
                                 swatch_size,
                                 theme.border,
                                 220,
-                                3,
+                                3 * scale,
                             );
                         }
-                        right_cursor = start_x.saturating_sub(10);
+                        right_cursor = start_x.saturating_sub(px(10));
                     }
                 }
 
-                let title_max_w = right_cursor.saturating_sub(left_x + 6);
+                let title_max_w = right_cursor.saturating_sub(left_x + px(6));
                 let title_color = theme.fg;
                 self.draw_ui_text_centered_y(
                     pixels,
@@ -845,18 +842,19 @@ impl Renderer {
                     rect.height as usize,
                     title_max_w,
                     &row.title,
-                    UI_TEXT_SIZE,
+                    text_size,
                     title_color,
                 );
             }
 
             if has_list_scrollbar {
-                let track_x = (layout.list.x + layout.list.width).saturating_sub(4) as usize;
+                let track_x = ((layout.list.x + layout.list.width) as usize).saturating_sub(px(4));
                 let track_y = layout.list.y as usize;
                 let track_h = layout.list.height as usize;
                 let thumb_h = ((layout.visible_rows as f32 / rows.len() as f32) * track_h as f32)
                     .round()
-                    .clamp(18.0, track_h as f32) as usize;
+                    .clamp(px(18).min(track_h) as f32, track_h as f32)
+                    as usize;
                 let max_scroll = rows.len().saturating_sub(layout.visible_rows).max(1);
                 let frac = palette.list_scroll() as f32 / max_scroll as f32;
                 let thumb_y =
@@ -869,11 +867,11 @@ impl Renderer {
                 canvas.fill_rounded_rect_xywh(
                     track_x,
                     thumb_y,
-                    4,
+                    px(4),
                     thumb_h,
                     theme.scrollbar_hover,
                     210,
-                    2,
+                    2 * scale,
                 );
             }
         }
@@ -882,20 +880,20 @@ impl Renderer {
         let hint = if update.is_some() {
             "Up/Dn Select  Enter Confirm  Esc Close"
         } else if palette.view().is_root() {
-            "Up/Dn Nav  Lt/Rt Adjust  Enter Open  Tab Filter  Esc Close"
+            "↑↓ Navigate   ←→ Adjust   Enter Open   Esc Close"
         } else {
-            "Up/Dn Preview  Enter Apply  Esc Back"
+            "↑↓ Preview   Enter Apply   Esc Back"
         };
         self.draw_ui_text_centered_y(
             pixels,
             pixel_width,
             pixel_height,
-            layout.footer.x as usize + 6,
+            layout.footer.x as usize + px(6),
             layout.footer.y as usize,
             layout.footer.height as usize,
             layout.footer.width as usize,
             hint,
-            UI_SMALL_SIZE,
+            small_size,
             theme.palette_muted,
         );
     }
@@ -1552,6 +1550,29 @@ mod tests {
     }
 
     #[test]
+    fn bundled_jetbrains_mono_loads_from_a_saved_font_selection() {
+        let fonts = [FontOption {
+            name: JETBRAINS_MONO_NERD_FONT_NAME.to_owned(),
+            path: None,
+        }];
+        let settings = Settings::parse(
+            "font_family=JetBrainsMono Nerd Font\nfont_size=16\n",
+            &fonts,
+        );
+        let mut renderer = Renderer::new();
+        renderer.apply_font_settings(&settings, &fonts, 2.0);
+
+        let font = renderer
+            .primary_font
+            .as_ref()
+            .expect("bundled JetBrains Mono");
+        assert_eq!(renderer.active_font_name, JETBRAINS_MONO_NERD_FONT_NAME);
+        assert_eq!(renderer.font_size, 32.0);
+        assert!(font.has_glyph('A'));
+        assert!(font.has_glyph('\u{f303}'));
+    }
+
+    #[test]
     fn apply_font_settings_updates_cell_metrics_and_supports_fallback_glyphs() {
         let mut renderer = Renderer::new();
         let fonts = crate::settings::discover_fonts();
@@ -1562,7 +1583,7 @@ mod tests {
             line_height_percent: 130,
             ..Default::default()
         };
-        assert!(renderer.apply_font_settings(&settings, &fonts));
+        assert!(renderer.apply_font_settings(&settings, &fonts, 1.0));
         let (larger_w, larger_h) = renderer.cell_size();
         assert!(larger_w > base_w);
         assert!(larger_h > base_h);
@@ -1586,7 +1607,7 @@ mod tests {
             line_height_percent: 130,
             ..Default::default()
         };
-        renderer.apply_font_settings(&settings, &[]);
+        renderer.apply_font_settings(&settings, &[], 1.0);
         let (cell_w, cell_h) = renderer.cell_size();
         let size = PhysicalSize::new(6 * cell_w, 2 * cell_h + 2 * cell_w);
         let mut pixels = vec![0; (size.width * size.height) as usize];
@@ -1596,7 +1617,7 @@ mod tests {
         let ctx = FrameContext {
             terminal: &terminal,
             size,
-            chrome: &WindowChrome::new(now),
+            chrome: &WindowChrome::new(now, false),
             now,
             maximized: false,
             corner_radius: 0,
@@ -1711,7 +1732,7 @@ mod tests {
         for i in 0..30 {
             terminal.feed(format!("line {i}\r\n").as_bytes());
         }
-        let chrome = WindowChrome::new(Instant::now());
+        let chrome = WindowChrome::new(Instant::now(), false);
         let mut palette = CommandPalette::new();
         palette.open();
 
@@ -1767,7 +1788,7 @@ mod tests {
         let fonts = crate::settings::discover_fonts();
         let settings = Settings::default();
         let theme = settings.theme();
-        let chrome = WindowChrome::new(Instant::now());
+        let chrome = WindowChrome::new(Instant::now(), false);
         let palette = CommandPalette::new();
 
         let w = 200_u32;
@@ -1852,15 +1873,15 @@ mod tests {
         let (cols, rows) = crate::window_chrome::content_grid(size, renderer.cell_size());
         let mut terminal = Terminal::new(cols, rows);
         terminal.feed(b"\x1b[44m\x1b[2J");
+        let t0 = Instant::now();
+        let mut chrome_min = WindowChrome::new(t0, false);
         let rects = WindowChrome::button_rects(size);
         let min_rect = rects[0];
         let close_rect = rects[2];
 
-        let t0 = Instant::now();
         let visible_at = t0 + Duration::from_millis(crate::window_chrome::FADE_MS + 10);
 
         // Hover over Minimize button.
-        let mut chrome_min = WindowChrome::new(t0);
         chrome_min.cursor_moved(
             PhysicalPosition::new(
                 f64::from(min_rect.x + min_rect.width / 2),
@@ -1918,7 +1939,7 @@ mod tests {
         );
 
         // Hover over Close button -> Close icon shifts to theme.ansi[9] red instead of muted.
-        let mut chrome_close = WindowChrome::new(t0);
+        let mut chrome_close = WindowChrome::new(t0, false);
         chrome_close.cursor_moved(
             PhysicalPosition::new(
                 f64::from(close_rect.x + close_rect.width / 2),
@@ -1973,7 +1994,7 @@ mod tests {
         let mut renderer = Renderer::new();
         let (cell_w, _) = renderer.cell_size();
         let fonts = crate::settings::discover_fonts();
-        let chrome = WindowChrome::new(Instant::now());
+        let chrome = WindowChrome::new(Instant::now(), false);
         let palette = CommandPalette::new();
 
         let w = 240_u32;
@@ -2017,7 +2038,7 @@ mod tests {
             terminal.feed(b"A");
             terminal
         };
-        let chrome = WindowChrome::new(Instant::now());
+        let chrome = WindowChrome::new(Instant::now(), false);
         let palette = CommandPalette::new();
         let selection = Some(SelectionRange::new(
             crate::selection::CellPosition { col: 1, row: 0 },

@@ -3,14 +3,13 @@
 
 # Ferrite
 
-**A lightweight, Rust-based terminal emulator for Linux**
+**A lightweight, Rust-based terminal emulator for Linux and macOS**
 
 [![Release](https://img.shields.io/github/v/release/Insomnia-Core/Ferrite?style=flat-square)](https://github.com/Insomnia-Core/Ferrite/releases)
-[![Platform](https://img.shields.io/badge/platform-Linux-blue.svg?style=flat-square)](#platform-support)
 </div>
 
-Ferrite opens a clean, focused window around your usual shell. It is lightweight,
-borderless, and designed to feel at home on Linux desktops.
+Ferrite opens your usual shell in a focused window. On macOS, the compact
+title bar uses the active terminal theme's background color.
 
 <p align="center">
   <img src="assets/screenshot.jpg" alt="Ferrite terminal running a simple echo command" width="800">
@@ -32,7 +31,7 @@ borderless, and designed to feel at home on Linux desktops.
 | --- | --- |
 | Linux (x86_64) | Supported |
 | Windows | In development |
-| macOS | In development |
+| macOS | Build a native app bundle from source |
 
 ## Installation
 
@@ -63,13 +62,28 @@ chmod +x Ferrite-*-x86_64.AppImage
 
 Ferrite requires an x86_64 Linux desktop.
 
+### macOS
+
+With Rust, Cargo, and the Xcode Command Line Tools installed, run this from the
+repository root:
+
+```sh
+./scripts/build-macos-app.sh
+open target/macos/Ferrite.app
+```
+
+The script builds for the installed Rust toolchain's host architecture and ad
+hoc signs the bundle for local use. Drag `Ferrite.app` into Applications to keep
+it there. Ferrite starts your usual shell as a login shell when launched from
+Finder.
+
 ## Features
 
 - **Ready to use right away** — opens your usual shell automatically, so you
   can start typing commands as soon as the window appears.
-- **Clean, borderless window** — soft rounded corners, with the buttons to
-  minimize, maximize, and close tucked away in the top-right corner until you
-  hover over them. Drag any edge of the window to resize it.
+- **Window controls** — macOS uses native traffic-light buttons in the themed
+  title bar. On Linux, hover over the top-right corner for window controls.
+  Drag a window edge to resize.
 - **Colors that look right** — colored text and formatting from your
   commands are shown properly.
 - **Works with full-screen apps** — programs that take over the whole screen
@@ -81,9 +95,11 @@ Ferrite requires an x86_64 Linux desktop.
   or the scrollbar on the right.
 - **Easy text selection** — drag to select text, double-click to select a
   whole word, and right-click to copy what you selected (or to paste).
-- **Make it yours** — press `Ctrl+Shift+P` to change the colors (9 built-in
-  themes), the font and text size, how scrolling behaves, and the window
-  size. Your choices are remembered for next time.
+- **Make it yours** — change the colors (9 built-in themes), font and text
+  size, scrolling behavior, and window size in the settings palette. Your
+  choices are remembered for next time. Ferrite Dark uses a navy background
+  and colored ANSI output. Fresh macOS installs use the bundled FiraCode Nerd
+  Font, which includes icons for shell prompts.
 - **Bigger or smaller text, instantly** — zoom the text in and out without
   opening any settings.
 - **Mouse-friendly programs work too** — programs that read mouse clicks and
@@ -96,7 +112,17 @@ perfectly yet.
 
 ### Keyboard
 
-| Shortcut | What it does |
+| macOS | What it does |
+| --- | --- |
+| `Cmd+,` or `Cmd+Shift+P` | Open or close settings |
+| `Ctrl+Cmd+F` or `Cmd+Shift+F` | Toggle full screen |
+| `Cmd+=` / `Cmd+-` / `Cmd+0` | Increase, decrease, or reset text size |
+| `Cmd+C` / `Cmd+V` | Copy selected text or paste |
+| `Ctrl+C` | Interrupt the foreground command |
+| `Cmd+M` / `Cmd+W` | Minimize or close the window |
+| `Cmd+Q` | Quit Ferrite |
+
+| Linux | What it does |
 | --- | --- |
 | `Ctrl+Shift+P` | Open (or close) the settings panel |
 | `Super+Shift+F` | Switch full screen on or off |
@@ -105,6 +131,9 @@ perfectly yet.
 | `Ctrl+0` | Put the text back to its normal size |
 | `Ctrl+C` | Copy selected text, or stop the current command if no text is selected |
 | `Ctrl+V` | Paste |
+
+| Both platforms | What it does |
+| --- | --- |
 | `Shift+PageUp` / `Shift+PageDown` | Scroll up or down a page through earlier output |
 | `Shift+Home` / `Shift+End` | Jump to the oldest output, or back to the newest |
 | `Ctrl+Left` / `Ctrl+Right` | Move the cursor one word at a time |
@@ -130,8 +159,8 @@ usual.
 | Right-click | Copy the selected text, or paste if nothing is selected |
 | Hold `Shift` while dragging | Select text when a program is using the mouse |
 | Mouse wheel | Scroll through earlier output |
-| Double-click the empty strip at the top | Maximize the window, or restore it |
-| Hover over the top-right corner | Show the minimize, maximize, and close buttons |
+| Double-click the title bar (macOS) or the top inset (Linux) | Maximize the window, or restore it |
+| Hover over the top-right corner (Linux) | Show the minimize, maximize, and close buttons |
 | Drag a window edge | Resize the window |
 
 ## Configuration
@@ -140,18 +169,23 @@ Ferrite stores settings at `$XDG_CONFIG_HOME/ferrite/config`, or
 `~/.config/ferrite/config` when `XDG_CONFIG_HOME` is unset.
 
 The default shell can be changed through **Settings** in the command palette.
-If no shell is configured, Ferrite uses `$SHELL`, then `/bin/sh`.
+If no shell is configured, Ferrite uses `$SHELL`. If it is unset, macOS uses the
+account's login shell and Linux uses `/bin/sh`.
 
-The optional bundled FiraCode Nerd Font is distributed under the SIL Open Font
-License 1.1. See [FiraCode-OFL.txt](assets/FiraCode-OFL.txt).
+Choose **Select Font Family** in the settings palette to use the bundled
+JetBrainsMono Nerd Font. FiraCode Nerd Font Mono and JetBrainsMono Nerd Font
+are distributed under the SIL Open Font License 1.1.
+[FiraCode license](assets/FiraCode-OFL.txt) ·
+[JetBrainsMono license](assets/JetBrainsMono-OFL.txt).
 
 ## Development
 
 ### Prerequisites
 
 - Rust and Cargo
-- Linux development tools and libraries required by the dependencies in
+- On Linux, the development tools and libraries required by the dependencies in
   [Cargo.toml](Cargo.toml)
+- On macOS, the Xcode Command Line Tools
 
 ### Build and run
 
@@ -173,7 +207,7 @@ cargo clippy --all-targets --all-features -- -D warnings
 cargo test
 ```
 
-### Desktop integration
+### Linux desktop integration
 
 To install a per-user desktop entry and icon, build the release binary and run:
 

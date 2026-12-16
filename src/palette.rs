@@ -4,7 +4,7 @@ use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 
 use crate::settings::{
-    discover_shells, FontOption, Settings, ShellOption, DEFAULT_WINDOW_HEIGHT,
+    discover_shells, FontOption, Settings, ShellOption, DEFAULT_FONT_SIZE, DEFAULT_WINDOW_HEIGHT,
     DEFAULT_WINDOW_WIDTH, SCROLLBACK_PRESETS, THEMES, WINDOW_SIZE_PRESETS,
 };
 
@@ -232,7 +232,7 @@ const ROOT_SPECS: &[RootSpec] = &[
         action: PaletteAction::ResetFontSize,
         category: PaletteCategory::Font,
         title: "Reset Font Size",
-        keywords: "font default reset 20px",
+        keywords: "font default reset",
     },
     RootSpec {
         action: PaletteAction::LineHeight,
@@ -356,29 +356,43 @@ pub struct PaletteLayout {
     pub tabs: Option<[(PaletteCategory, UiRect); 5]>,
     pub list: UiRect,
     pub row_height: u32,
+    row_gap: u32,
     pub visible_rows: usize,
     pub footer: UiRect,
 }
 
 impl PaletteLayout {
-    pub fn compute(window_size: PhysicalSize<u32>, row_count: usize, show_tabs: bool) -> Self {
-        let padding: u32 = 12;
-        let search_height: u32 = 34;
-        let tabs_height: u32 = if show_tabs { 28 } else { 0 };
-        let tabs_gap: u32 = if show_tabs { 8 } else { 0 };
-        let row_height: u32 = 34;
-        let footer_height: u32 = 22;
-        let list_gap: u32 = 8;
+    pub fn compute(
+        window_size: PhysicalSize<u32>,
+        row_count: usize,
+        show_tabs: bool,
+        scale: u32,
+    ) -> Self {
+        let padding = 12 * scale;
+        let search_height = 34 * scale;
+        let tabs_height = if show_tabs { 28 * scale } else { 0 };
+        let tabs_gap = if show_tabs { 8 * scale } else { 0 };
+        let row_height = 34 * scale;
+        let footer_height = 22 * scale;
+        let list_gap = 8 * scale;
 
         let win_w = window_size.width.max(1);
         let win_h = window_size.height.max(1);
-        let modal_width = win_w.saturating_sub(24).clamp(240, 580).min(win_w);
+        let modal_width = win_w
+            .saturating_sub(24 * scale)
+            .clamp(240 * scale, 580 * scale)
+            .min(win_w);
         let modal_x = (win_w.saturating_sub(modal_width)) / 2;
 
         let inner_w = modal_width.saturating_sub(padding * 2);
         let available_h = win_h.saturating_sub(padding * 2);
-        let fixed_overhead =
-            padding * 2 + search_height + tabs_gap + tabs_height + list_gap + footer_height + 6;
+        let fixed_overhead = padding * 2
+            + search_height
+            + tabs_gap
+            + tabs_height
+            + list_gap
+            + footer_height
+            + 6 * scale;
         let max_rows_fit =
             (available_h.saturating_sub(fixed_overhead) / row_height).max(1) as usize;
         let visible_rows = row_count
@@ -397,7 +411,7 @@ impl PaletteLayout {
 
         let tabs = if show_tabs {
             let tab_y = search.y + search.height + tabs_gap;
-            let gap = 6_u32;
+            let gap = 6 * scale;
             let total_gaps = gap * 4;
             let tab_w = inner_w.saturating_sub(total_gaps) / 5;
             Some([
@@ -460,7 +474,7 @@ impl PaletteLayout {
         };
         let footer = UiRect {
             x: modal_x + padding,
-            y: modal_y + modal_height.saturating_sub(footer_height + 6),
+            y: modal_y + modal_height.saturating_sub(footer_height + 6 * scale),
             width: inner_w,
             height: footer_height,
         };
@@ -476,6 +490,7 @@ impl PaletteLayout {
             tabs,
             list,
             row_height,
+            row_gap: 2 * scale,
             visible_rows,
             footer,
         }
@@ -486,7 +501,7 @@ impl PaletteLayout {
             x: self.list.x,
             y: self.list.y + (visible_index as u32) * self.row_height,
             width: self.list.width,
-            height: self.row_height.saturating_sub(2),
+            height: self.row_height.saturating_sub(self.row_gap),
         }
     }
 }
@@ -516,7 +531,7 @@ impl UpdateDialog {
     }
 
     pub fn layout(&self, size: PhysicalSize<u32>) -> PaletteLayout {
-        PaletteLayout::compute(size, self.choices().len(), false)
+        PaletteLayout::compute(size, self.choices().len(), false, 1)
     }
 }
 
@@ -532,6 +547,8 @@ pub struct CommandPalette {
     hovered_tab: Option<PaletteCategory>,
     shells: Vec<ShellOption>,
     update: Option<UpdateDialog>,
+    viewport: PhysicalSize<u32>,
+    scale: u32,
 }
 
 impl Default for CommandPalette {
@@ -558,6 +575,25 @@ impl CommandPalette {
             hovered_tab: None,
             shells,
             update: None,
+            viewport: PhysicalSize::new(u32::MAX, u32::MAX),
+            scale: 1,
+        }
+    }
+
+    pub fn set_viewport(&mut self, size: PhysicalSize<u32>, scale_factor: f64) {
+        self.viewport = size;
+        self.scale = scale_factor.round().max(1.0) as u32;
+        self.ensure_selected_visible();
+    }
+
+    pub fn scale(&self) -> u32 {
+        self.scale
+    }
+
+    pub fn layout(&self, size: PhysicalSize<u32>, row_count: usize) -> PaletteLayout {
+        match &self.update {
+            Some(dialog) => dialog.layout(size),
+            None => PaletteLayout::compute(size, row_count, self.view.is_root(), self.scale),
         }
     }
 
@@ -854,7 +890,7 @@ impl CommandPalette {
             return false;
         }
         let entries = self.filtered_entries(settings, fonts);
-        let layout = PaletteLayout::compute(window_size, entries.len(), self.view.is_root());
+        let layout = self.layout(window_size, entries.len());
 
         let new_tab = layout.tabs.and_then(|tabs| {
             tabs.into_iter()
@@ -890,7 +926,7 @@ impl CommandPalette {
             return PaletteOutcome::default();
         }
         let entries = self.filtered_entries(settings, fonts);
-        let layout = PaletteLayout::compute(window_size, entries.len(), self.view.is_root());
+        let layout = self.layout(window_size, entries.len());
 
         if !layout.modal.contains(pos) {
             return self.close(settings);
@@ -933,7 +969,7 @@ impl CommandPalette {
             return false;
         }
         let count = self.filtered_entries(settings, fonts).len();
-        let layout = PaletteLayout::compute(window_size, count, self.view.is_root());
+        let layout = self.layout(window_size, count);
         let max_scroll = count.saturating_sub(layout.visible_rows);
         let next = if delta_lines > 0 {
             self.list_scroll.saturating_sub(delta_lines as usize)
@@ -972,10 +1008,13 @@ impl CommandPalette {
     }
 
     fn ensure_selected_visible(&mut self) {
+        let visible_rows = self
+            .layout(self.viewport, PALETTE_MAX_VISIBLE_ROWS)
+            .visible_rows;
         if self.selected < self.list_scroll {
             self.list_scroll = self.selected;
-        } else if self.selected >= self.list_scroll + PALETTE_MAX_VISIBLE_ROWS {
-            self.list_scroll = self.selected + 1 - PALETTE_MAX_VISIBLE_ROWS;
+        } else if self.selected >= self.list_scroll + visible_rows {
+            self.list_scroll = self.selected + 1 - visible_rows;
         }
     }
 
@@ -1514,6 +1553,7 @@ impl CommandPalette {
         match &self.view {
             PaletteView::Root => ROOT_SPECS
                 .iter()
+                .filter(|spec| !crate::MACOS || spec.action != PaletteAction::CornerRadius)
                 .filter(|spec| {
                     self.category == PaletteCategory::All || spec.category == self.category
                 })
@@ -1673,15 +1713,16 @@ impl CommandPalette {
 }
 
 fn root_action_value(action: PaletteAction, settings: &Settings) -> (Option<String>, bool) {
+    let font_unit = if crate::MACOS { "pt" } else { "px" };
     match action {
         PaletteAction::SelectTheme => (Some(settings.theme().name.to_owned()), true),
         PaletteAction::NextTheme => (Some(settings.theme().name.to_owned()), false),
         PaletteAction::CornerRadius => (Some(format!("{} px", settings.corner_radius)), true),
         PaletteAction::SelectFontFamily => (Some(settings.font_family.clone()), true),
-        PaletteAction::FontSize => (Some(format!("{} px", settings.font_size)), true),
-        PaletteAction::IncreaseFontSize => (Some("+2 px".to_owned()), false),
-        PaletteAction::DecreaseFontSize => (Some("-2 px".to_owned()), false),
-        PaletteAction::ResetFontSize => (Some("20 px".to_owned()), false),
+        PaletteAction::FontSize => (Some(format!("{} {font_unit}", settings.font_size)), true),
+        PaletteAction::IncreaseFontSize => (Some(format!("+2 {font_unit}")), false),
+        PaletteAction::DecreaseFontSize => (Some(format!("-2 {font_unit}")), false),
+        PaletteAction::ResetFontSize => (Some(format!("{DEFAULT_FONT_SIZE} {font_unit}")), false),
         PaletteAction::LineHeight => (
             Some(format!(
                 "{:.1}x",
@@ -1823,7 +1864,7 @@ mod tests {
     fn palette_stays_centered_as_its_height_changes() {
         let size = PhysicalSize::new(1200, 800);
         for (row_count, show_tabs) in [(1, true), (20, true), (20, false)] {
-            let modal = PaletteLayout::compute(size, row_count, show_tabs).modal;
+            let modal = PaletteLayout::compute(size, row_count, show_tabs, 1).modal;
             assert_eq!(modal.x * 2 + modal.width, size.width);
             assert_eq!(modal.y * 2 + modal.height, size.height);
         }
@@ -1966,7 +2007,12 @@ mod tests {
         assert_eq!(settings.theme_index, 1);
 
         // Move to Font Size and adjust.
-        for _ in 0..4 {
+        let font_size_row = palette
+            .rows(&settings, &fonts)
+            .iter()
+            .position(|row| row.title == "Font Size")
+            .unwrap();
+        for _ in 0..font_size_row {
             palette.handle_key(
                 &Key::Named(NamedKey::ArrowDown),
                 None,
@@ -1986,7 +2032,7 @@ mod tests {
             &mut settings,
             &fonts,
         );
-        assert_eq!(settings.font_size, 21);
+        assert_eq!(settings.font_size, crate::settings::DEFAULT_FONT_SIZE + 1);
     }
 
     #[test]
@@ -2066,7 +2112,12 @@ mod tests {
         assert!(palette.view().is_root());
 
         // Switch to FontFamilyPicker, preview Hack, and commit.
-        for _ in 0..3 {
+        let font_family_row = palette
+            .rows(&settings, &fonts)
+            .iter()
+            .position(|row| row.title == "Select Font Family")
+            .unwrap();
+        for _ in 0..font_family_row {
             palette.handle_key(
                 &Key::Named(NamedKey::ArrowDown),
                 None,
@@ -2114,7 +2165,7 @@ mod tests {
         palette.open();
 
         let rows = palette.rows(&settings, &fonts);
-        let layout = PaletteLayout::compute(win, rows.len(), true);
+        let layout = PaletteLayout::compute(win, rows.len(), true, 1);
 
         // Click on the Scrolling tab.
         let (_, scrolling_tab) = layout.tabs.unwrap()[3];
@@ -2131,7 +2182,7 @@ mod tests {
             .iter()
             .position(|r| r.title == "Clear Scrollback Buffer")
             .unwrap();
-        let scrolling_layout = PaletteLayout::compute(win, scrolling_rows.len(), true);
+        let scrolling_layout = PaletteLayout::compute(win, scrolling_rows.len(), true, 1);
         let row_rect = scrolling_layout.row_rect(clear_idx);
         let outcome = palette.handle_click(
             PhysicalPosition::new(f64::from(row_rect.x + 10), f64::from(row_rect.y + 10)),
@@ -2188,6 +2239,7 @@ mod tests {
     fn window_size_section_updates_presets_dimensions_and_commands() {
         let mut palette = CommandPalette::new();
         let mut settings = Settings::default();
+        settings.set_window_size(800, 600);
         let fonts = test_fonts();
         palette.open();
 
