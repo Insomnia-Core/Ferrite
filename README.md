@@ -38,7 +38,16 @@ borderless, and designed to feel at home on Linux desktops.
 
 ### Linux
 
-Download `Ferrite-<version>-x86_64.AppImage` from the
+Install the latest release for your user account:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Insomnia-Core/Ferrite/main/scripts/install.sh | sh
+```
+
+Then open **Ferrite** from your applications menu or run `~/.local/bin/ferrite`.
+Running the installer again updates an existing installation.
+
+To run Ferrite without installing it, download `Ferrite-<version>-x86_64.AppImage` from the
 [latest Ferrite release](https://github.com/Insomnia-Core/Ferrite/releases/latest),
 then make it executable and run it:
 
