@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 pub const BUNDLED_FONT_NAME: &str = "FiraCode Nerd Font Mono";
+pub const JETBRAINS_MONO_NERD_FONT_NAME: &str = "JetBrainsMono Nerd Font";
 const SETTINGS_VERSION: u32 = 2;
 pub const SYSTEM_DEFAULT_SHELL_NAME: &str = "System Default";
 pub const CORNER_RADIUS_PRESETS: &[u32] = &[0, 8, 12, 16, 20];
@@ -13,11 +14,11 @@ pub const LINE_HEIGHT_PRESETS: &[u32] = &[100, 110, 120, 130, 140, 150];
 pub const SCROLLBACK_PRESETS: &[usize] = &[0, 500, 1000, 5000, 10000, 25000, 50000];
 pub const MIN_FONT_SIZE: u32 = 10;
 pub const MAX_FONT_SIZE: u32 = 36;
-pub const DEFAULT_FONT_SIZE: u32 = 20;
+pub const DEFAULT_FONT_SIZE: u32 = if cfg!(target_os = "macos") { 15 } else { 20 };
 pub const MIN_SCROLL_SPEED: u32 = 1;
 pub const MAX_SCROLL_SPEED: u32 = 10;
-pub const DEFAULT_WINDOW_WIDTH: u32 = 800;
-pub const DEFAULT_WINDOW_HEIGHT: u32 = 600;
+pub const DEFAULT_WINDOW_WIDTH: u32 = if cfg!(target_os = "macos") { 1024 } else { 800 };
+pub const DEFAULT_WINDOW_HEIGHT: u32 = if cfg!(target_os = "macos") { 720 } else { 600 };
 pub const MIN_WINDOW_WIDTH: u32 = 400;
 pub const MAX_WINDOW_WIDTH: u32 = 3840;
 pub const MIN_WINDOW_HEIGHT: u32 = 300;
@@ -55,21 +56,21 @@ pub const THEMES: &[Theme] = &[
     Theme {
         id: "ferrite-dark",
         name: "Ferrite Dark",
-        bg: 0x050505,
-        fg: 0xe0e0e0,
-        cursor: 0xe0e0e0,
+        bg: 0x1c1e2d,
+        fg: 0xd4daef,
+        cursor: 0xf4dccc,
         ansi: [
-            0x000000, 0x929292, 0xb0b0b0, 0xd0d0d0, 0x808080, 0xa0a0a0, 0xbcbcbc, 0xe0e0e0,
-            0x666666, 0xb8b8b8, 0xd4d4d4, 0xebebeb, 0xaaaaaa, 0xc6c6c6, 0xdedede, 0xffffff,
+            0x242638, 0xe892a4, 0xa5d99d, 0xe8c987, 0x8eaff2, 0xc5a6ea, 0x88d4ca, 0xd4daef,
+            0x717994, 0xffa8b6, 0xb7edaf, 0xffdea0, 0xa5c1ff, 0xdec1ff, 0xa3e9df, 0xf2f4ff,
         ],
-        border: 0x303030,
-        palette_bg: 0x151515,
-        palette_surface: 0x202020,
-        palette_selected: 0x353535,
-        palette_accent: 0xd8d8d8,
-        palette_muted: 0xa0a0a0,
-        scrollbar: 0x585858,
-        scrollbar_hover: 0x969696,
+        border: 0x3c4158,
+        palette_bg: 0x212435,
+        palette_surface: 0x2b2e43,
+        palette_selected: 0x3b4765,
+        palette_accent: 0xa5c1ff,
+        palette_muted: 0xa0abc7,
+        scrollbar: 0x535d7a,
+        scrollbar_hover: 0xa5c1ff,
     },
     Theme {
         id: "catppuccin-mocha",
@@ -271,10 +272,15 @@ impl Default for Settings {
 
 impl Settings {
     fn default_for_fonts(fonts: &[FontOption]) -> Self {
-        let font_family = fonts
-            .iter()
-            .find(|font| font.path.is_some())
-            .or_else(|| fonts.first())
+        let preferred_font = if cfg!(target_os = "macos") {
+            fonts.first()
+        } else {
+            fonts
+                .iter()
+                .find(|font| font.path.is_some())
+                .or_else(|| fonts.first())
+        };
+        let font_family = preferred_font
             .map(|font| font.name.clone())
             .unwrap_or_else(|| BUNDLED_FONT_NAME.to_owned());
         Self {
@@ -665,8 +671,19 @@ pub fn discover_fonts() -> Vec<FontOption> {
 
     let mut fonts = discovered;
     if seen.insert(BUNDLED_FONT_NAME.to_ascii_lowercase()) {
-        fonts.push(FontOption {
+        let bundled_font = FontOption {
             name: BUNDLED_FONT_NAME.to_owned(),
+            path: None,
+        };
+        if cfg!(target_os = "macos") {
+            fonts.insert(0, bundled_font);
+        } else {
+            fonts.push(bundled_font);
+        }
+    }
+    if seen.insert(JETBRAINS_MONO_NERD_FONT_NAME.to_ascii_lowercase()) {
+        fonts.push(FontOption {
+            name: JETBRAINS_MONO_NERD_FONT_NAME.to_owned(),
             path: None,
         });
     }
@@ -825,6 +842,10 @@ fn format_font_name(stem: &str) -> String {
         .or_else(|| base.strip_suffix("Regular"))
         .unwrap_or(base)
         .trim_end_matches(['-', '_']);
+
+    if base == "JetBrainsMonoNerdFont" {
+        return JETBRAINS_MONO_NERD_FONT_NAME.to_owned();
+    }
 
     let chars: Vec<char> = base.chars().collect();
     let mut out = String::with_capacity(base.len() + 8);
@@ -1098,7 +1119,7 @@ mod tests {
         assert_eq!(settings.scrollback_limit, 5000);
 
         settings.step_font_size(4);
-        assert_eq!(settings.font_size, 24);
+        assert_eq!(settings.font_size, DEFAULT_FONT_SIZE + 4);
         settings.step_font_size(-100);
         assert_eq!(settings.font_size, MIN_FONT_SIZE);
         settings.reset_font_size();
@@ -1124,6 +1145,7 @@ mod tests {
         settings.step_font_family(&fonts, -1);
         assert_eq!(settings.font_family, BUNDLED_FONT_NAME);
 
+        settings.set_window_size(800, 600);
         settings.step_window_size_preset(1);
         assert_eq!((settings.window_width, settings.window_height), (960, 640));
         settings.step_window_width(40);
@@ -1162,7 +1184,7 @@ mod tests {
     }
 
     #[test]
-    fn discover_fonts_prefers_system_fonts_and_keeps_bundled_font_available() {
+    fn discover_fonts_keeps_installed_and_bundled_fonts_available() {
         let fonts = discover_fonts();
         assert!(!fonts.is_empty());
         let bundled = fonts
@@ -1170,7 +1192,13 @@ mod tests {
             .position(|font| font.name == BUNDLED_FONT_NAME)
             .expect("bundled font should remain available as a fallback/option");
         assert!(fonts[bundled].path.is_none());
-        assert!(fonts[..bundled].iter().any(|font| font.path.is_some()));
+        assert!(fonts.iter().any(|font| font.path.is_some()));
+        if cfg!(target_os = "macos") {
+            assert_eq!(
+                Settings::default_for_fonts(&fonts).font_family,
+                BUNDLED_FONT_NAME
+            );
+        }
 
         assert_eq!(format_font_name("IBMPlexMono-Regular"), "IBM Plex Mono");
         assert_eq!(format_font_name("Hack-Regular"), "Hack");
