@@ -18,7 +18,7 @@ jobs:
       - name: Install Linux build dependencies
         run: |
           dnf -y --enablerepo=crb install \
-            dejavu-sans-mono-fonts file fontconfig gcc gcc-c++ git gzip \
+            dejavu-sans-mono-fonts diffutils file fontconfig gcc gcc-c++ git gzip \
             libxkbcommon-devel pkgconf-pkg-config tar wayland-devel xz
           curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
