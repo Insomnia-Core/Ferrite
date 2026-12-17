@@ -36,6 +36,10 @@ fn output(command: &mut Command) -> Option<String> {
 }
 
 pub fn check(proxy: EventLoopProxy<UserEvent>) {
+    #[cfg(target_os = "linux")]
+    if option_env!("FERRITE_APT_PACKAGE").is_some() {
+        return;
+    }
     if !cfg!(any(
         all(target_os = "linux", target_arch = "x86_64"),
         all(
