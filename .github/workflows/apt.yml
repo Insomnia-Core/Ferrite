@@ -1,0 +1,82 @@
+name: Publish Ferrite to APT
+
+on:
+  workflow_call:
+    secrets:
+      APT_SIGNING_KEY:
+        required: true
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ferrite-apt
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check the release version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(awk -F'"' '/^version = "/ { print $2; exit }' Cargo.toml)
+          latest=$(gh release view --json tagName --jq .tagName)
+          if [[ "$latest" != "v$version" ]]; then
+            echo "Cargo version v$version does not match the latest release ($latest)." >&2
+            exit 1
+          fi
+      - name: Build and verify the Debian package
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y desktop-file-utils dpkg-dev fontconfig libwayland-dev libxkbcommon-dev pkg-config
+          rustup update stable
+          sh scripts/build-deb.sh
+          sudo apt-get install -y "$PWD"/target/deb/ferrite_*_amd64.deb
+          desktop-file-validate /usr/share/applications/ferrite.desktop
+          test -x /usr/bin/ferrite
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ferrite-deb
+          path: target/deb/ferrite_*_amd64.deb
+          if-no-files-found: error
+
+  sign:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: ferrite-deb
+          path: dist
+      - name: Build and sign the APT repository
+        env:
+          APT_SIGNING_KEY: ${{ secrets.APT_SIGNING_KEY }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y apt-utils
+          export GNUPGHOME
+          GNUPGHOME=$(mktemp -d)
+          trap 'rm -rf "$GNUPGHOME"' EXIT
+          printf '%s\n' "$APT_SIGNING_KEY" | gpg --batch --import
+          sh scripts/build-apt-repo.sh dist/ferrite_*_amd64.deb apt-repo
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: apt-repo
+
+  deploy:
+    needs: sign
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.pages.outputs.page_url }}
+    steps:
+      - uses: actions/deploy-pages@v4
+        id: pages

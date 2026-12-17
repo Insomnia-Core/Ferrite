@@ -147,3 +147,13 @@ jobs:
           gh release create "v$version" dist/Ferrite-* --target "$GITHUB_SHA" \
             --title "Ferrite v$version" --latest --generate-notes \
             --notes 'Install on Linux or macOS using the [installation instructions](https://github.com/Insomnia-Core/Ferrite#installation).'
+
+  apt:
+    needs: publish
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    uses: ./.github/workflows/apt.yml
+    secrets:
+      APT_SIGNING_KEY: ${{ secrets.APT_SIGNING_KEY }}

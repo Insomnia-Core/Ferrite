@@ -39,7 +39,23 @@ The current release is [Ferrite v1.1.1](https://github.com/Insomnia-Core/Ferrite
 
 ### Linux
 
-Install the latest release for your user account:
+On 64-bit Ubuntu 22.04 or newer and Debian 12 or newer, add the signed Ferrite
+repository once, then install Ferrite with APT:
+
+```sh
+curl -fsSLO https://insomnia-core.github.io/Ferrite/ferrite-archive-keyring.asc
+sudo install -Dm644 ferrite-archive-keyring.asc /etc/apt/keyrings/ferrite.asc
+echo 'deb [arch=amd64 signed-by=/etc/apt/keyrings/ferrite.asc] https://insomnia-core.github.io/Ferrite/ stable main' |
+  sudo tee /etc/apt/sources.list.d/ferrite.list >/dev/null
+sudo apt update
+sudo apt install ferrite
+```
+
+Open **Ferrite** from your applications menu or run `ferrite`. Updates are
+delivered through APT.
+
+For other Linux distributions or to install without administrator access, use
+the per-user installer:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/Insomnia-Core/Ferrite/main/scripts/install.sh | sh
@@ -89,11 +105,12 @@ shell as a login shell when launched from Finder.
 
 ### Updates
 
-On Linux and macOS, Ferrite checks GitHub for a newer release on the first
-launch each day. Choose **Yes** to install the update for the next launch or
-**No** to skip it for the day. On macOS, Ferrite updates the app bundle you
-launched; its enclosing folder must be writable by your user. The date of the
-check is stored as `last_update_check` in the [configuration file](#configuration).
+Ferrite checks GitHub for a newer release on the first launch each day for
+macOS and Linux installations outside APT. Choose **Yes** to install the update
+for the next launch or **No** to skip it for the day. On macOS, Ferrite updates
+the app bundle you launched; its enclosing folder must be writable by your
+user. The date of the check is stored as `last_update_check` in the
+[configuration file](#configuration).
 
 ## Features
 
