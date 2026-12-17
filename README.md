@@ -35,7 +35,7 @@ title bar uses the active terminal theme's background color.
 
 ## Installation
 
-The current release is [Ferrite v1.1.1](https://github.com/Insomnia-Core/Ferrite/releases/tag/v1.1.1).
+Download the [latest Ferrite release](https://github.com/Insomnia-Core/Ferrite/releases/latest).
 
 ### Linux
 
@@ -64,13 +64,13 @@ curl -fsSL https://raw.githubusercontent.com/Insomnia-Core/Ferrite/main/scripts/
 Then open **Ferrite** from your applications menu or run `~/.local/bin/ferrite`.
 Running the installer again updates an existing installation.
 
-To run Ferrite without installing it, download `Ferrite-1.1.1-x86_64.AppImage` from the
+To run Ferrite without installing it, download `Ferrite-*-x86_64.AppImage` from the
 [latest Ferrite release](https://github.com/Insomnia-Core/Ferrite/releases/latest),
 then make it executable and run it:
 
 ```sh
-chmod +x Ferrite-1.1.1-x86_64.AppImage
-./Ferrite-1.1.1-x86_64.AppImage
+chmod +x Ferrite-*-x86_64.AppImage
+./Ferrite-*-x86_64.AppImage
 ```
 
 Ferrite requires an x86_64 Linux desktop.
