@@ -61,6 +61,21 @@ Ferrite requires an x86_64 Linux desktop.
 
 ### macOS
 
+Install with Homebrew on Apple silicon or Intel:
+
+```sh
+brew tap insomnia-core/ferrite https://github.com/Insomnia-Core/Ferrite.git
+brew trust --cask insomnia-core/ferrite/ferrite
+brew install --cask insomnia-core/ferrite/ferrite
+```
+
+Homebrew installs Ferrite in `/Applications` by default. Choose **No** if
+Ferrite offers an in-app update and run `brew upgrade --cask insomnia-core/ferrite/ferrite`
+to update your Homebrew installation. The release bundles are ad hoc signed, so
+macOS Gatekeeper may block the first launch.
+
+#### Standalone installer
+
 Install the latest release for your user account. The installer downloads the
 bundle for your Mac, verifies it, and installs it in `~/Applications`:
 
