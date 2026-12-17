@@ -114,7 +114,7 @@ check is stored as `last_update_check` in the [configuration file](#configuratio
 - **Easy text selection** — drag to select text, double-click to select a
   whole word, and right-click to copy what you selected (or to paste).
 - **Make it yours** — change the colors (9 built-in themes), font and text
-  size, scrolling behavior, and window size in the settings palette. Your
+  size, scrolling behavior, and window size in the macOS Settings menu or Linux settings panel. Your
   choices are remembered for next time. Ferrite Dark uses a near-black background
   and a grayscale ANSI palette. Fresh macOS installs use the bundled FiraCode Nerd
   Font, which includes icons for shell prompts.
@@ -132,12 +132,21 @@ perfectly yet.
 
 | macOS | What it does |
 | --- | --- |
-| `Cmd+,` or `Cmd+Shift+P` | Open or close settings |
+| `Cmd+,` | Open the Settings menu |
+| `Cmd+T` | Open a tab |
+| `Cmd+D` / `Cmd+Shift+D` | Split right or down |
+| `Cmd+]` | Focus the next pane |
+| `Cmd+F` / `Cmd+G` / `Cmd+Shift+G` | Find text and move between matches |
+| `Cmd+Click` | Open a URL or an existing local path |
+| `Cmd+A` | Select all text, including retained scrollback |
+| `Cmd+Shift+C` | Copy just the visible rows |
+| `Cmd+K` | Clear scrollback while keeping the active screen |
 | `Ctrl+Cmd+F` or `Cmd+Shift+F` | Toggle full screen |
 | `Cmd+=` / `Cmd+-` / `Cmd+0` | Increase, decrease, or reset text size |
 | `Cmd+C` / `Cmd+V` | Copy selected text or paste |
 | `Ctrl+C` | Interrupt the foreground command |
-| `Cmd+M` / `Cmd+W` | Minimize or close the window |
+| `Cmd+M` | Minimize the window |
+| `Cmd+W` / `Cmd+Shift+W` | Close the focused pane or the entire window |
 | `Cmd+Q` | Quit Ferrite |
 
 | Linux | What it does |
@@ -159,7 +168,7 @@ perfectly yet.
 
 `Super` is the key with the Windows (or Command) logo.
 
-While the settings panel is open: use `↑` / `↓` (or `Ctrl+P` / `Ctrl+N`) to
+In the Linux settings panel, use `↑` / `↓` (or `Ctrl+P` / `Ctrl+N`) to
 move through the list, `←` / `→` to change a setting, `Tab` / `Shift+Tab` to
 switch between the Theme, Font, Scrolling, and Window groups, `Enter` to
 choose, and `Esc` to go back or close the panel.
@@ -186,15 +195,29 @@ usual.
 Ferrite stores settings at `$XDG_CONFIG_HOME/ferrite/config`, or
 `~/.config/ferrite/config` when `XDG_CONFIG_HOME` is unset.
 
-The default shell can be changed through **Settings** in the command palette.
+On macOS, choose **Settings → Default Shell** for future sessions. Use **Window → Keep on Top** to keep Ferrite visible while working in another app. On Linux, choose the default shell in the settings panel.
 If no shell is configured, Ferrite uses `$SHELL`. If it is unset, macOS uses the
 account's login shell and Linux uses `/bin/sh`.
 
-Choose **Select Font Family** in the settings palette to use the bundled
+Choose **Settings → Font** on macOS or **Select Font Family** on Linux to use the bundled
 JetBrainsMono Nerd Font. FiraCode Nerd Font Mono and JetBrainsMono Nerd Font
 are distributed under the SIL Open Font License 1.1.
 [FiraCode license](assets/FiraCode-OFL.txt) ·
 [JetBrainsMono license](assets/JetBrainsMono-OFL.txt).
+
+### macOS tabs, splits, and shell integration
+
+Ferrite gives each pane its own shell and scrollback. New tabs and splits start
+in the focused shell’s working directory. On relaunch, Ferrite restores the tabs,
+split layout, and working directories with fresh shells. Scrollback and running
+processes belong to the original sessions. Use **Edit → Find** to search the
+focused pane, including retained scrollback. Search matches are case-sensitive.
+
+The window title follows the current local shell directory. **View → Previous
+Prompt** and **Next Prompt** use OSC 133 prompt marks emitted by your shell.
+For Zsh, source [ferrite.zsh](scripts/shell-integration/ferrite.zsh) from
+`~/.zshrc` using its local path. Other shells can emit the same OSC 133 A
+sequence before each prompt.
 
 ## Development
 

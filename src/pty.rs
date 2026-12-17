@@ -8,8 +8,12 @@ use winit::dpi::PhysicalSize;
 use winit::event_loop::EventLoopProxy;
 
 pub enum UserEvent {
-    Output(Vec<u8>),
-    Exited,
+    #[cfg(target_os = "macos")]
+    Menu(crate::menu::Action),
+    #[cfg(target_os = "macos")]
+    SelectTab(usize),
+    Output(u64, Vec<u8>),
+    Exited(u64),
     UpdateAvailable(String),
     UpdateFinished(bool),
 }
@@ -46,6 +50,8 @@ impl PtySession {
         pixels: PhysicalSize<u32>,
         configured_shell: Option<&str>,
         proxy: EventLoopProxy<UserEvent>,
+        id: u64,
+        directory: Option<&Path>,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         let system = native_pty_system();
         let pair = system.openpty(pty_size(cols, rows, pixels))?;
@@ -57,8 +63,12 @@ impl PtySession {
         } else {
             CommandBuilder::new(&shell)
         };
+        if let Some(directory) = directory {
+            command.cwd(directory);
+        }
         command.env("TERM", "xterm-256color");
         command.env("COLORTERM", "truecolor");
+        command.env("TERM_PROGRAM", "Ferrite");
         command.env("SHELL", &shell);
         #[cfg(target_os = "macos")]
         if env::current_exe().is_ok_and(|exe| {
@@ -82,7 +92,7 @@ impl PtySession {
                         Ok(0) => break,
                         Ok(count) => {
                             if proxy
-                                .send_event(UserEvent::Output(buffer[..count].to_vec()))
+                                .send_event(UserEvent::Output(id, buffer[..count].to_vec()))
                                 .is_err()
                             {
                                 break;
@@ -92,7 +102,7 @@ impl PtySession {
                         Err(_) => break,
                     }
                 }
-                let _ = proxy.send_event(UserEvent::Exited);
+                let _ = proxy.send_event(UserEvent::Exited(id));
             })?;
 
         let writer = pair.master.take_writer()?;
@@ -101,6 +111,42 @@ impl PtySession {
             writer,
             child,
         })
+    }
+
+    pub fn working_directory(&self) -> Option<std::path::PathBuf> {
+        #[cfg(target_os = "macos")]
+        {
+            use std::os::unix::ffi::OsStringExt;
+            let pid = i32::try_from(self.child.process_id()?).ok()?;
+            let mut info = std::mem::MaybeUninit::<libc::proc_vnodepathinfo>::zeroed();
+            let length = std::mem::size_of::<libc::proc_vnodepathinfo>() as i32;
+            // SAFETY: The buffer matches PROC_PIDVNODEPATHINFO. A full response
+            // initializes both vnode records and their fixed-size path arrays.
+            let result = unsafe {
+                libc::proc_pidinfo(
+                    pid,
+                    libc::PROC_PIDVNODEPATHINFO,
+                    0,
+                    info.as_mut_ptr().cast(),
+                    length,
+                )
+            };
+            if result != length {
+                return None;
+            }
+            let info = unsafe { info.assume_init() };
+            let path: Vec<_> = info
+                .pvi_cdir
+                .vip_path
+                .into_iter()
+                .flatten()
+                .take_while(|byte| *byte != 0)
+                .map(|byte| byte as u8)
+                .collect();
+            (!path.is_empty()).then(|| std::ffi::OsString::from_vec(path).into())
+        }
+        #[cfg(not(target_os = "macos"))]
+        None
     }
 
     pub fn write(&mut self, bytes: &[u8]) -> std::io::Result<()> {

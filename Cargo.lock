@@ -441,8 +441,11 @@ version = "1.1.1"
 dependencies = [
  "arboard",
  "fontdue",
+ "libc",
  "memmap2",
+ "objc2 0.6.5",
  "objc2-app-kit",
+ "objc2-foundation",
  "portable-pty",
  "raw-window-handle",
  "rustix 1.1.6",

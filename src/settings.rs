@@ -630,7 +630,7 @@ fn step_preset<T: Copy + Ord>(presets: &[T], current: T, delta: isize) -> T {
     presets[next]
 }
 
-fn config_path() -> Option<PathBuf> {
+pub(crate) fn config_path() -> Option<PathBuf> {
     if let Some(dir) = env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
         return Some(PathBuf::from(dir).join("ferrite").join("config"));
     }

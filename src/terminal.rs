@@ -102,6 +102,151 @@ impl Terminal {
         self.screen.resize(cols, rows);
     }
 
+    pub fn take_directory(&mut self) -> Option<std::path::PathBuf> {
+        self.screen.directory.take()
+    }
+
+    pub fn find(
+        &mut self,
+        query: &str,
+        previous: Option<SelectionRange>,
+        backwards: bool,
+    ) -> Option<(SelectionRange, usize, usize)> {
+        if query.is_empty() {
+            return None;
+        }
+        let start = self.screen.buffer_top();
+        let mut matches = Vec::new();
+        let history = if self.in_alt_screen() {
+            0
+        } else {
+            self.scrollback_len()
+        };
+        let needle: Vec<char> = query.chars().collect();
+        if needle.len() > self.cols() {
+            return None;
+        }
+        let mut fallback = None;
+        let mut chosen = None;
+        let mut count = 0;
+        for row in 0..history + self.rows() {
+            matches.clear();
+            matches.extend((0..self.cols()).map(|col| self.screen.buffer_cell(col, row).ch));
+            for (col, cells) in matches.windows(needle.len()).enumerate() {
+                if cells != needle {
+                    continue;
+                }
+                let first = CellPosition {
+                    col,
+                    row: start + row,
+                };
+                let last = CellPosition {
+                    col: col + needle.len() - 1,
+                    ..first
+                };
+                count += 1;
+                let entry = (SelectionRange::new(first, last), count);
+                let beyond = previous.is_none_or(|range| {
+                    let pos = (first.row, first.col);
+                    let previous = (range.start.row, range.start.col);
+                    if backwards {
+                        pos < previous
+                    } else {
+                        pos > previous
+                    }
+                });
+                if fallback.is_none() || backwards {
+                    fallback = Some(entry);
+                }
+                if beyond && (chosen.is_none() || backwards) {
+                    chosen = Some(entry);
+                }
+            }
+        }
+        let (range, index) = chosen.or(fallback)?;
+        self.reveal_row(range.start.row);
+        Some((range, index, count))
+    }
+
+    fn reveal_row(&mut self, row: usize) {
+        let top = self.screen.viewport_top();
+        if row < top || row >= top + self.rows() {
+            let offset = (self.screen.buffer_top() + self.scrollback_len()).saturating_sub(row);
+            self.set_scroll_offset(offset);
+        }
+    }
+
+    pub fn jump_to_prompt(&mut self, backwards: bool) {
+        if self.in_alt_screen() {
+            return;
+        }
+        let top = self.screen.viewport_top();
+        let first = self.screen.buffer_top();
+        let row = if backwards {
+            self.screen
+                .prompts
+                .iter()
+                .rev()
+                .copied()
+                .find(|&row| row >= first && row < top)
+        } else {
+            self.screen.prompts.iter().copied().find(|&row| row > top)
+        };
+        if let Some(row) = row {
+            self.set_scroll_offset((first + self.scrollback_len()).saturating_sub(row));
+        } else if !backwards {
+            self.scroll_to_bottom();
+        }
+    }
+
+    pub fn open_target(
+        &self,
+        cell: CellPosition,
+        directory: Option<&std::path::Path>,
+    ) -> Option<std::ffi::OsString> {
+        let row: Vec<char> = (0..self.cols())
+            .map(|col| self.visible_cell(col, cell.row).ch)
+            .collect();
+        let separator = |ch: char| ch.is_whitespace() || matches!(ch, '"' | '\'' | '<' | '>' | '`');
+        if separator(*row.get(cell.col)?) {
+            return None;
+        }
+        let first = row[..cell.col]
+            .iter()
+            .rposition(|&ch| separator(ch))
+            .map_or(0, |n| n + 1);
+        let end = row[cell.col..]
+            .iter()
+            .position(|&ch| separator(ch))
+            .map_or(row.len(), |n| cell.col + n);
+        let token: String = row[first..end].iter().collect();
+        let trimmed = token
+            .trim_start_matches(['(', '[', '{'])
+            .trim_end_matches(['.', ',', ';', ')', ']', '}']);
+        if trimmed.starts_with("https://") || trimmed.starts_with("http://") {
+            return Some(trimmed.into());
+        }
+        use std::path::Path;
+        let target = [token.as_str(), trimmed]
+            .into_iter()
+            .filter(|value| !value.is_empty())
+            .find_map(|value| {
+                let path = Path::new(value);
+                let candidate = if path.is_absolute() {
+                    path.to_path_buf()
+                } else if let Ok(relative) = path.strip_prefix("~") {
+                    std::path::PathBuf::from(std::env::var_os("HOME")?).join(relative)
+                } else {
+                    directory?.join(path)
+                };
+                candidate
+                    .canonicalize()
+                    .ok()
+                    .map(|absolute| absolute.into_os_string())
+            });
+        target
+    }
+
     pub fn cols(&self) -> usize {
         self.screen.cols
     }
@@ -193,6 +338,34 @@ impl Terminal {
         visible.start.row -= top;
         visible.end.row -= top;
         Some(visible)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn visible_text(&self) -> String {
+        self.selected_text(SelectionRange::new(
+            self.buffer_position(CellPosition { col: 0, row: 0 }),
+            self.buffer_position(CellPosition {
+                col: self.cols() - 1,
+                row: self.rows() - 1,
+            }),
+        ))
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn all_text_range(&self) -> SelectionRange {
+        let first = self.screen.buffer_top();
+        let history = if self.in_alt_screen() {
+            0
+        } else {
+            self.scrollback_len()
+        };
+        SelectionRange::new(
+            CellPosition { col: 0, row: first },
+            CellPosition {
+                col: self.cols() - 1,
+                row: first + history + self.rows() - 1,
+            },
+        )
     }
 
     pub fn selected_text(&self, range: SelectionRange) -> String {
@@ -298,6 +471,8 @@ struct Screen {
     scroll_on_output: bool,
     scroll_region: Range<usize>,
     alt_screen: Option<SavedScreen>,
+    directory: Option<std::path::PathBuf>,
+    prompts: VecDeque<usize>,
 }
 
 impl Screen {
@@ -326,6 +501,8 @@ impl Screen {
             scroll_on_output: false,
             scroll_region: 0..rows,
             alt_screen: None,
+            directory: None,
+            prompts: VecDeque::new(),
         }
     }
 
@@ -733,7 +910,56 @@ impl Screen {
     }
 }
 
+fn local_directory(uri: &[u8]) -> Option<std::path::PathBuf> {
+    use std::os::unix::ffi::OsStringExt;
+    let uri = std::str::from_utf8(uri).ok()?.strip_prefix("file://")?;
+    let slash = uri.find('/')?;
+    if !uri[..slash].is_empty() && !uri[..slash].eq_ignore_ascii_case("localhost") {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    let mut input = uri[slash..].bytes();
+    while let Some(byte) = input.next() {
+        let byte = if byte == b'%' {
+            (input.next()? as char).to_digit(16)? as u8 * 16
+                + (input.next()? as char).to_digit(16)? as u8
+        } else {
+            byte
+        };
+        if byte == 0 {
+            return None;
+        }
+        bytes.push(byte);
+    }
+    Some(std::ffi::OsString::from_vec(bytes).into())
+}
+
 impl Perform for Screen {
+    fn osc_dispatch(&mut self, params: &[&[u8]], _: bool) {
+        match params {
+            [b"7", uri, ..] => {
+                if let Some(path) = local_directory(uri) {
+                    self.directory = Some(path);
+                }
+            }
+            [b"133", b"A", ..] if self.alt_screen.is_none() => {
+                let row = self.history_start + self.scrollback.len() + self.cursor_y;
+                if self.prompts.back() != Some(&row) {
+                    self.prompts.push_back(row);
+                }
+                while self.prompts.len() > 50_000
+                    || self
+                        .prompts
+                        .front()
+                        .is_some_and(|row| *row < self.history_start)
+                {
+                    self.prompts.pop_front();
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn print(&mut self, ch: char) {
         self.print_char(ch);
     }
@@ -921,6 +1147,53 @@ mod tests {
     use crate::settings::THEMES;
 
     #[test]
+    fn search_reveals_scrollback_and_wraps() {
+        let mut terminal = Terminal::new(12, 2);
+        terminal.feed(b"needle one\r\nother\r\nneedle two\r\nlast");
+        let (first, index, count) = terminal.find("needle", None, false).unwrap();
+        assert_eq!((index, count), (1, 2));
+        assert!(terminal.visible_selection(first).is_some());
+        let (second, index, _) = terminal.find("needle", Some(first), false).unwrap();
+        assert_eq!(index, 2);
+        assert_eq!(
+            terminal.find("needle", Some(second), false).unwrap().0,
+            first
+        );
+    }
+
+    #[test]
+    fn shell_markers_decode_local_paths_and_navigate_history() {
+        let mut terminal = Terminal::new(32, 2);
+        terminal.feed(b"\x1b]7;file://localhost/private/tmp/space%20here\x07");
+        assert_eq!(
+            terminal.take_directory().unwrap(),
+            std::path::Path::new("/private/tmp/space here")
+        );
+        terminal.feed(b"\x1b]7;file://remote/private/tmp\x07");
+        assert!(terminal.take_directory().is_none());
+        terminal.feed(b"\x1b]133;A\x07first\r\noutput\r\n\x1b]133;A\x07second\r\nlast");
+        terminal.jump_to_prompt(true);
+        assert!(terminal.scroll_offset() > 0);
+        terminal.jump_to_prompt(false);
+        assert_eq!(terminal.scroll_offset(), 0);
+    }
+
+    #[test]
+    fn open_target_resolves_only_web_urls_and_existing_paths() {
+        let mut terminal = Terminal::new(60, 2);
+        terminal.feed(b"(https://example.com/), .\r\ncustom:unknown");
+        let cell = |col, row| CellPosition { col, row };
+        assert_eq!(
+            terminal.open_target(cell(7, 0), None).unwrap(),
+            "https://example.com/"
+        );
+        assert!(terminal.open_target(cell(2, 1), None).is_none());
+        assert!(terminal
+            .open_target(cell(24, 0), Some(std::path::Path::new("/")))
+            .is_some());
+    }
+
+    #[test]
     fn prints_text_and_applies_ansi_colors() {
         let mut terminal = Terminal::new(8, 2);
         terminal.feed(b"\x1b[31mR\x1b[0mN");
@@ -1013,6 +1286,26 @@ mod tests {
         );
 
         assert_eq!(terminal.selected_text(range), "ello\nworld");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn menu_text_ranges_follow_viewport_and_retained_history() {
+        let mut terminal = Terminal::new(6, 2);
+        terminal.set_scrollback_limit(2);
+        terminal.feed(b"old\r\none\r\ntwo\r\nthree\r\nfour");
+        terminal.scroll_lines(1);
+        assert_eq!(terminal.visible_text(), "two\nthree");
+        assert_eq!(
+            terminal.selected_text(terminal.all_text_range()),
+            "one\ntwo\nthree\nfour"
+        );
+        terminal.feed(b"\x1b[?1049halt");
+        assert_eq!(
+            terminal.selected_text(terminal.all_text_range()),
+            terminal.visible_text()
+        );
+        assert!(!terminal.visible_text().contains("two"));
     }
 
     #[test]

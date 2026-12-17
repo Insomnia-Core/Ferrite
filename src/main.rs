@@ -1,5 +1,7 @@
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(target_os = "macos")]
+mod menu;
 mod palette;
 mod pty;
 mod render;
@@ -9,6 +11,7 @@ mod surface;
 mod terminal;
 mod update;
 mod window_chrome;
+mod workspace;
 
 const TERMINAL_DOUBLE_CLICK_MS: u64 = 450;
 const SELECTION_SCROLL_INTERVAL: Duration = Duration::from_millis(50);
@@ -31,8 +34,8 @@ use settings::{discover_fonts, discover_shells, FontOption, Settings};
 use surface::WindowSurface;
 use terminal::Terminal;
 use window_chrome::{
-    content_grid, scrollbar_rect, terminal_cell, ChromeButton, HitTarget, ScrollbarRect,
-    WindowChrome, TRANSPARENT,
+    scrollbar_rect, terminal_cell, ChromeButton, HitTarget, ScrollbarRect, WindowChrome,
+    TRANSPARENT,
 };
 use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize, Size};
 use winit::event::{ElementState, Event, MouseButton, MouseScrollDelta, WindowEvent};
@@ -83,26 +86,29 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     let mut chrome = WindowChrome::new(Instant::now(), MACOS);
     let shells = discover_shells();
+    #[cfg(target_os = "macos")]
+    let mut menus: Option<menu::Menus> = None;
+    #[cfg(target_os = "macos")]
+    let mut floating = false;
+    #[cfg(target_os = "macos")]
+    let mut palette = CommandPalette::with_shells(Vec::new());
+    #[cfg(not(target_os = "macos"))]
     let mut palette = CommandPalette::with_shells(shells);
     let proxy = event_loop.create_proxy();
     let initial_size = window.inner_size();
     palette.set_viewport(initial_size, scale_factor);
-    let (cols, rows) = content_grid(initial_size, renderer.cell_size());
-    let mut terminal = Terminal::new(cols, rows);
-    terminal.set_scrollback_limit(settings.scrollback_limit);
-    terminal.set_scroll_on_output(settings.scroll_on_output);
-    let mut session = PtySession::new(
-        cols as u16,
-        rows as u16,
-        initial_size,
-        settings.default_shell.as_deref(),
-        proxy.clone(),
-    )?;
+    let mut workspace =
+        workspace::Workspace::new(proxy.clone(), &settings, initial_size, renderer.cell_size())?;
+    let mut pointer = None;
+    let mut window_title = String::from("Ferrite");
+    #[cfg(target_os = "macos")]
+    let mut search = String::new();
+    #[cfg(target_os = "macos")]
+    let mut search_result = None;
     update::check(proxy.clone());
     let mut pending_update = None;
     let mut modifiers = ModifiersState::empty();
     let mut mouse_buttons = MouseButtons::default();
-    let mut selection = TextSelection::default();
     let mut clipboard = arboard::Clipboard::new().ok();
     let mut last_terminal_click: Option<(Instant, CellPosition)> = None;
     if clipboard.is_none() {
@@ -116,7 +122,264 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut selection_pointer = None;
 
     window.request_redraw();
-    event_loop.run(move |event, target| match event {
+    event_loop.run(move |event, target| {
+        let size = window.inner_size();
+        let cell = renderer.cell_size();
+        match &event {
+            Event::UserEvent(UserEvent::Output(id, bytes)) => {
+                let Some(pane) = workspace.panes.get_mut(id) else { return };
+                let was_alt = pane.terminal.in_alt_screen();
+                let replies = pane.terminal.feed(bytes);
+                if was_alt != pane.terminal.in_alt_screen() {
+                    pane.selection.clear();
+                    last_terminal_click = None;
+                    #[cfg(target_os = "macos")]
+                    if *id == workspace.active { search_result = None; }
+                }
+                if let Some(directory) = pane.terminal.take_directory().or_else(|| pane.session.working_directory())
+                {
+                    pane.directory = Some(directory);
+                }
+                if !replies.is_empty() {
+                    if let Err(error) = pane.session.write(&replies) {
+                        eprintln!("Could not send terminal reply to PTY: {error}");
+                    }
+                }
+                window.request_redraw();
+                return;
+            }
+            Event::UserEvent(UserEvent::Exited(id)) => {
+                workspace.save();
+                if workspace.remove(*id) { target.exit(); return; }
+            }
+            Event::LoopExiting => {
+                workspace.save();
+                return;
+            }
+            Event::AboutToWait => {
+                workspace.resize(size, cell, &settings);
+                workspace.save();
+                #[cfg(target_os = "macos")]
+                if let Some(bar) = &mut menus {
+                    bar.sync_tabs(workspace.labels(), workspace.tab, f64::from(size.width) / display_scale(&window));
+                }
+                let title = workspace.panes[&workspace.active].directory.as_ref()
+                    .map(|path| format!("Ferrite — {}", path.display()));
+                let title = title.as_deref().unwrap_or("Ferrite");
+                if window_title != title { window.set_title(title); title.clone_into(&mut window_title); }
+            }
+            Event::WindowEvent { window_id, event: WindowEvent::CursorMoved { position, .. } } if *window_id == window.id() => {
+                pointer = Some(*position);
+            }
+            Event::WindowEvent { window_id, event: WindowEvent::CursorLeft { .. } } if *window_id == window.id() => {
+                pointer = None;
+            }
+            _ => {}
+        }
+        if matches!(event, Event::UserEvent(UserEvent::Exited(_))) {
+            window.request_redraw();
+        }
+        let old_active = workspace.active;
+        let mut handled = false;
+        #[cfg(target_os = "macos")]
+        if let Event::UserEvent(UserEvent::SelectTab(index)) = &event {
+            if !palette.is_open() { workspace.select_tab(*index); }
+            handled = true;
+        }
+        #[cfg(target_os = "macos")]
+        if let Event::UserEvent(UserEvent::Menu(action)) = &event {
+            use menu::Action;
+            if !palette.is_open() {
+                let split = match action {
+                    Action::SplitColumns => Some(workspace::Axis::Columns),
+                    Action::SplitRows => Some(workspace::Axis::Rows),
+                    _ => None,
+                };
+                match action {
+                    Action::NewTab | Action::SplitColumns | Action::SplitRows => {
+                        if let Err(error) = workspace.add(split, &settings, size, cell) {
+                            eprintln!("Could not start shell: {error}");
+                        }
+                        handled = true;
+                    }
+                    Action::NextTab | Action::PreviousTab => {
+                        workspace.cycle_tab(if matches!(action, Action::NextTab) { 1 } else { -1 });
+                        handled = true;
+                    }
+                    Action::NextPane => {
+                        let layout = workspace.layout(size, cell);
+                        let index = layout.iter().position(|(id, _)| *id == workspace.active).unwrap();
+                        workspace.focus(layout[(index + 1) % layout.len()].0);
+                        handled = true;
+                    }
+                    Action::ClosePane => {
+                        workspace.save();
+                        if workspace.remove(workspace.active) { target.exit(); return; }
+                        handled = true;
+                    }
+                    _ => {}
+                }
+            } else if matches!(action, Action::ClosePane) {
+                target.exit();
+                return;
+            }
+        }
+        if let Event::WindowEvent { window_id, event: WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } } = &event {
+            if *window_id == window.id() && !palette.is_open() {
+                if let Some(point) = pointer {
+                    if let Some((id, _)) = workspace.layout(size, cell).into_iter().find(|(_, rect)| rect.contains(point)) {
+                        workspace.focus(id);
+                    }
+                }
+            }
+        }
+        if workspace.active != old_active || handled {
+            if let Some(pane) = workspace.panes.get_mut(&old_active) { pane.selection.finish(); }
+            mouse_buttons = MouseButtons::default();
+            last_terminal_click = None;
+            selection_pointer = None;
+            scrollbar_drag = None;
+            scroll_accumulator = 0.0;
+            chrome.cursor_left(Instant::now());
+            #[cfg(target_os = "macos")]
+            { search_result = None; }
+            workspace.resize(size, cell, &settings);
+            workspace.save();
+            window.request_redraw();
+            if handled { return; }
+            if let Some(point) = pointer {
+                let rect = workspace.layout(size, cell).into_iter().find(|(id, _)| *id == workspace.active).unwrap().1;
+                chrome.cursor_moved(rect.local(point), rect.size(), Instant::now());
+            }
+        }
+        let layout = workspace.layout(size, cell);
+        let pane_size = layout.iter().find(|(id, _)| *id == workspace.active).unwrap().1.size();
+        let active = workspace.active;
+        // Keep compositing independent from the mutable input borrow.
+        if matches!(&event, Event::WindowEvent { window_id, event: WindowEvent::RedrawRequested } if *window_id == window.id()) {
+            let ctx = |id| {
+                let pane = &workspace.panes[&id];
+                FrameContext {
+                    terminal: &pane.terminal,
+                    size,
+                    chrome: &chrome,
+                    now: Instant::now(),
+                    maximized: window.is_maximized(),
+                    corner_radius: if !MACOS && !window.is_maximized() && window.fullscreen().is_none() { settings.corner_radius } else { 0 },
+                    settings: &settings,
+                    fonts: &fonts,
+                    palette: &palette,
+                    selection: {
+                        let selection = pane.selection.range();
+                        #[cfg(target_os = "macos")]
+                        let selection = selection.or(search_result.filter(|_| id == active));
+                        selection.and_then(|range| pane.terminal.visible_selection(range))
+                    },
+                    scrollbar_active: id == active && !palette.is_open() && (scrollbar_hovered || scrollbar_drag.is_some()),
+                }
+            };
+            let result = if layout.len() == 1 {
+                renderer.draw(&mut surface, &ctx(active))
+            } else {
+                let frames: Vec<_> = layout.iter().map(|(id, rect)| (*rect, ctx(*id), *id == active)).collect();
+                renderer.draw_workspace(&mut surface, size, &frames)
+            };
+            if let Err(error) = result { eprintln!("Could not render terminal: {error}"); target.exit(); }
+            return;
+        }
+        let pane_rect = layout.iter().find(|(id, _)| *id == active).unwrap().1;
+        let workspace::Pane { terminal, session, selection, directory } = workspace.panes.get_mut(&active).unwrap();
+        match event {
+        #[cfg(target_os = "macos")]
+        Event::NewEvents(winit::event::StartCause::Init) => {
+            let bar = menu::Menus::install(proxy.clone(), &fonts, &shells, &window);
+            bar.sync(&settings, &fonts, &shells, floating);
+            menus = Some(bar);
+        }
+        #[cfg(target_os = "macos")]
+        Event::UserEvent(UserEvent::Menu(action)) => {
+            use menu::Action;
+            let Some(bar) = &menus else { return };
+            match action {
+                Action::Close => target.exit(),
+                Action::Minimize => window.set_minimized(true),
+                _ if palette.update_dialog().is_some() => return,
+                Action::Settings => bar.show_settings(&window),
+                Action::Float => {
+                    use winit::window::WindowLevel;
+                    floating = !floating;
+                    window.set_window_level(if floating {
+                        WindowLevel::AlwaysOnTop
+                    } else {
+                        WindowLevel::Normal
+                    });
+                }
+                Action::Fullscreen => {
+                    window.set_fullscreen(
+                        window
+                            .fullscreen()
+                            .is_none()
+                            .then_some(Fullscreen::Borderless(None)),
+                    );
+                }
+                Action::Clipboard(command) => {
+                    if apply_clipboard_action(
+                        command,
+                        clipboard.as_mut(),
+                        terminal,
+                        selection,
+                        session,
+                        settings.scroll_on_input,
+                    ) {
+                        window.request_redraw();
+                    }
+                }
+                Action::Find | Action::FindNext | Action::FindPrevious => {
+                    if matches!(action, Action::Find) || search.is_empty() {
+                        let Some(query) = menu::find_prompt(&search) else { return };
+                        search = query;
+                        search_result = None;
+                    }
+                    let result = terminal.find(&search, search_result, matches!(action, Action::FindPrevious));
+                    search_result = result.map(|(range, _, _)| range);
+                    selection.clear();
+                    window.request_redraw();
+                    if search_result.is_none() && !search.is_empty() { menu::no_matches(); }
+                }
+                Action::PreviousPrompt | Action::NextPrompt => {
+                    terminal.jump_to_prompt(matches!(action, Action::PreviousPrompt));
+                    window.request_redraw();
+                }
+                Action::SelectAll => {
+                    selection.select(terminal.all_text_range());
+                    window.request_redraw();
+                }
+                Action::CopyVisible => {
+                    if let Some(clipboard) = &mut clipboard {
+                        if let Err(error) = clipboard.set_text(terminal.visible_text()) {
+                            eprintln!("Could not copy viewport: {error}");
+                        }
+                    }
+                }
+                Action::Scroll(_) if terminal.in_alt_screen() => return,
+                command => {
+                    if matches!(command, Action::Scroll(ScrollCommand::ClearScrollback)) {
+                        selection.clear();
+                        search_result = None;
+                    }
+                    let outcome = command.apply(&mut settings, &fonts, &shells);
+                    apply_palette_outcome(
+                        outcome,
+                        &mut settings,
+                        &fonts,
+                        &mut renderer,
+                        terminal,
+                        &window,
+                    );
+                }
+            }
+            bar.sync(&settings, &fonts, &shells, floating);
+        }
         Event::AboutToWait => {
             let now = Instant::now();
             if !palette.is_open()
@@ -140,7 +403,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             let scroll = selection_pointer
                 .filter(|_| selection.is_dragging() && !palette.is_open())
                 .and_then(|position: PhysicalPosition<f64>| {
-                    let delta = selection_scroll_delta(position.y, renderer.cell_size(), &terminal);
+                    let delta = selection_scroll_delta(position.y, renderer.cell_size(), terminal);
                     (delta != 0).then_some((position, delta))
                 });
             if let Some((position, delta)) = scroll {
@@ -150,7 +413,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                     selection.extend(terminal.buffer_position(clamped_selection_cell(
                         position,
                         renderer.cell_size(),
-                        &terminal,
+                        terminal,
                     )));
                     last_terminal_click = None;
                     *deadline = now + SELECTION_SCROLL_INTERVAL;
@@ -167,62 +430,42 @@ fn main() -> Result<(), Box<dyn Error>> {
                     .map_or(ControlFlow::Wait, ControlFlow::WaitUntil),
             );
         }
-        Event::UserEvent(UserEvent::Output(bytes)) => {
-            let was_alt_screen = terminal.in_alt_screen();
-            let replies = terminal.feed(&bytes);
-            if was_alt_screen != terminal.in_alt_screen() {
-                selection.clear();
-                last_terminal_click = None;
-            }
-            if !replies.is_empty() {
-                if let Err(error) = session.write(&replies) {
-                    eprintln!("Could not send terminal reply to PTY: {error}");
-                }
-            }
-            if chrome.pointer().is_some() {
-                window.set_cursor_icon(chrome.cursor_icon(
-                    window.inner_size(),
-                    renderer.cell_size().0,
-                    Instant::now(),
-                ));
-            }
-            window.request_redraw();
-        }
         Event::UserEvent(UserEvent::UpdateAvailable(version)) => {
             pending_update = Some(UpdateDialog::Available(version));
         }
         Event::UserEvent(UserEvent::UpdateFinished(success)) => {
             pending_update = Some(UpdateDialog::Finished(success));
         }
-        Event::UserEvent(UserEvent::Exited) => target.exit(),
+        Event::UserEvent(UserEvent::Exited(_)) => window.request_redraw(),
         Event::WindowEvent { window_id, event } if window_id == window.id() => match event {
             WindowEvent::CloseRequested => target.exit(),
             WindowEvent::Focused(false) => {
                 selection.finish();
             }
             WindowEvent::ScaleFactorChanged { scale_factor, .. } if MACOS => {
-                let size = window.inner_size();
+                let size = pane_size;
                 palette.set_viewport(size, scale_factor);
                 renderer.apply_font_settings(&settings, &fonts, scale_factor);
-                resize_terminal(&mut terminal, &mut session, &renderer, size);
+
                 selection.clear();
                 window.request_redraw();
             }
-            WindowEvent::Resized(size) => {
+            WindowEvent::Resized(_size) => {
                 if size.width > 0 && size.height > 0 {
-                    palette.set_viewport(size, display_scale(&window));
-                    resize_terminal(&mut terminal, &mut session, &renderer, size);
+                    palette.set_viewport(pane_size, display_scale(&window));
+
                     selection.clear();
                     last_terminal_click = None;
                     window.request_redraw();
                 }
             }
             WindowEvent::CursorMoved { position, .. } => {
-                let size = window.inner_size();
+                let position = pane_rect.local(position);
+                let size = pane_size;
                 let cell_width = renderer.cell_size().0;
                 if !palette.is_open() {
                     if let Some(grab_offset) = scrollbar_drag {
-                        if let Some(sb) = current_scrollbar(size, cell_width, &terminal, &settings)
+                        if let Some(sb) = current_scrollbar(size, cell_width, terminal, &settings)
                         {
                             let center_y =
                                 position.y - grab_offset + f64::from(sb.thumb_height) * 0.5;
@@ -240,7 +483,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                     selection.extend(terminal.buffer_position(clamped_selection_cell(
                         position,
                         renderer.cell_size(),
-                        &terminal,
+                        terminal,
                     )));
                     if selection.has_moved() {
                         last_terminal_click = None;
@@ -269,7 +512,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                 }
 
                 scrollbar_hovered = target_hit == HitTarget::Content
-                    && current_scrollbar(size, cell_width, &terminal, &settings)
+                    && current_scrollbar(size, cell_width, terminal, &settings)
                         .is_some_and(|sb| sb.contains_track(position));
                 window.set_cursor_icon(if scrollbar_hovered {
                     CursorIcon::Default
@@ -284,7 +527,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                     && modes.reports_motion(mouse_buttons.any())
                 {
                     if let Some(bytes) = mouse_report(
-                        &terminal,
+                        terminal,
                         modes,
                         MouseReport {
                             button_code: mouse_buttons.motion_code(),
@@ -310,10 +553,23 @@ fn main() -> Result<(), Box<dyn Error>> {
             }
             WindowEvent::MouseInput { state, button, .. } => {
                 let now = Instant::now();
-                let size = window.inner_size();
+                let size = pane_size;
                 let cell_width = renderer.cell_size().0;
                 let modes = terminal.mouse_modes();
                 let target_hit = chrome.hit_target(size, cell_width, now);
+                if MACOS && button == MouseButton::Left && state == ElementState::Pressed
+                    && modifiers == ModifiersState::SUPER && !palette.is_open()
+                {
+                    if let Some(target) = chrome.pointer()
+                        .and_then(|point| terminal_selection_cell(point, cell, terminal))
+                        .and_then(|cell| terminal.open_target(cell, directory.as_deref()))
+                    {
+                        if let Err(error) = std::process::Command::new("/usr/bin/open").arg(target).spawn() {
+                            eprintln!("Could not open link: {error}");
+                        }
+                        return;
+                    }
+                }
 
                 if button == MouseButton::Left && state == ElementState::Pressed {
                     match target_hit {
@@ -362,8 +618,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                                         &mut settings,
                                         &fonts,
                                         &mut renderer,
-                                        &mut terminal,
-                                        &mut session,
+                                        terminal,
                                         &window,
                                     );
                                 }
@@ -371,7 +626,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                             }
                             if let (Some(position), Some(sb)) = (
                                 chrome.pointer(),
-                                current_scrollbar(size, cell_width, &terminal, &settings),
+                                current_scrollbar(size, cell_width, terminal, &settings),
                             ) {
                                 if sb.contains_track(position) {
                                     if sb.contains_thumb(position) {
@@ -421,7 +676,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                 if button == MouseButton::Right && target_hit == HitTarget::Content {
                     if state == ElementState::Pressed && scrollbar_drag.is_none() {
                         if let Some(position) = chrome.pointer() {
-                            if terminal_selection_cell(position, renderer.cell_size(), &terminal)
+                            if terminal_selection_cell(position, renderer.cell_size(), terminal)
                                 .is_some()
                             {
                                 let action = if selection.range().is_some() {
@@ -432,9 +687,9 @@ fn main() -> Result<(), Box<dyn Error>> {
                                 if apply_clipboard_action(
                                     action,
                                     clipboard.as_mut(),
-                                    &mut terminal,
-                                    &mut selection,
-                                    &mut session,
+                                    terminal,
+                                    selection,
+                                    session,
                                     settings.scroll_on_input,
                                 ) {
                                     last_terminal_click = None;
@@ -454,7 +709,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                 {
                     if let Some(position) = chrome.pointer() {
                         if let Some(cell) =
-                            terminal_selection_cell(position, renderer.cell_size(), &terminal)
+                            terminal_selection_cell(position, renderer.cell_size(), terminal)
                         {
                             let is_double_click = last_terminal_click.take().is_some_and(
                                 |(previous_time, previous_cell)| {
@@ -484,7 +739,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                         mouse_buttons.update(button, state);
                         if let Some(position) = chrome.pointer() {
                             if let Some(bytes) = mouse_report(
-                                &terminal,
+                                terminal,
                                 modes,
                                 MouseReport {
                                     button_code: code,
@@ -513,7 +768,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                         MouseScrollDelta::PixelDelta(position) if position.y < 0.0 => -1,
                         _ => 0,
                     };
-                    if palette.handle_wheel(delta_lines, window.inner_size(), &settings, &fonts) {
+                    if palette.handle_wheel(delta_lines, pane_size, &settings, &fonts) {
                         window.request_redraw();
                     }
                     return;
@@ -531,7 +786,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                         };
                         if let Some(code) = code {
                             if let Some(bytes) = mouse_report(
-                                &terminal,
+                                terminal,
                                 modes,
                                 MouseReport {
                                     button_code: code,
@@ -575,6 +830,11 @@ fn main() -> Result<(), Box<dyn Error>> {
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
                 last_terminal_click = None;
                 let key_no_mod = event.key_without_modifiers();
+                #[cfg(target_os = "macos")]
+                if matches!(event.logical_key, Key::Named(NamedKey::Escape)) && search_result.take().is_some() {
+                    window.request_redraw();
+                    return;
+                }
                 if MACOS
                     && modifiers == ModifiersState::SUPER
                     && matches!(&key_no_mod, Key::Character(key) if key.eq_ignore_ascii_case("w"))
@@ -611,8 +871,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                         &mut settings,
                         &fonts,
                         &mut renderer,
-                        &mut terminal,
-                        &mut session,
+                        terminal,
                         &window,
                     );
                 } else if palette.is_open() {
@@ -628,8 +887,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                         &mut settings,
                         &fonts,
                         &mut renderer,
-                        &mut terminal,
-                        &mut session,
+                        terminal,
                         &window,
                     );
                 } else if let Some(action) =
@@ -639,9 +897,9 @@ fn main() -> Result<(), Box<dyn Error>> {
                         && apply_clipboard_action(
                             action,
                             clipboard.as_mut(),
-                            &mut terminal,
-                            &mut selection,
-                            &mut session,
+                            terminal,
+                            selection,
+                            session,
                             settings.scroll_on_input,
                         )
                     {
@@ -657,6 +915,10 @@ fn main() -> Result<(), Box<dyn Error>> {
                         settings.step_font_size(zoom);
                     }
                     if settings.font_size != prev {
+                        #[cfg(target_os = "macos")]
+                        if let Some(bar) = &menus {
+                            bar.sync(&settings, &fonts, &shells, floating);
+                        }
                         apply_palette_outcome(
                             PaletteOutcome {
                                 settings_changed: true,
@@ -668,8 +930,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                             &mut settings,
                             &fonts,
                             &mut renderer,
-                            &mut terminal,
-                            &mut session,
+                            terminal,
                             &window,
                         );
                     }
@@ -701,39 +962,10 @@ fn main() -> Result<(), Box<dyn Error>> {
                     }
                 }
             }
-            WindowEvent::RedrawRequested => {
-                let use_custom_corners =
-                    !MACOS && !window.is_maximized() && window.fullscreen().is_none();
-                let corner_radius = if use_custom_corners {
-                    settings.corner_radius
-                } else {
-                    0
-                };
-                let ctx = FrameContext {
-                    terminal: &terminal,
-                    size: window.inner_size(),
-                    chrome: &chrome,
-                    now: Instant::now(),
-                    maximized: window.is_maximized(),
-                    corner_radius,
-                    settings: &settings,
-                    fonts: &fonts,
-                    palette: &palette,
-                    selection: selection
-                        .range()
-                        .and_then(|range| terminal.visible_selection(range)),
-                    scrollbar_active: !palette.is_open()
-                        && (scrollbar_hovered || scrollbar_drag.is_some()),
-                };
-                if let Err(error) = renderer.draw(&mut surface, &ctx) {
-                    eprintln!("Could not render terminal: {error}");
-                    target.exit();
-                }
-            }
             _ => {}
         },
         _ => {}
-    })?;
+    }})?;
 
     Ok(())
 }
@@ -754,28 +986,12 @@ fn configured_window_size(settings: &Settings) -> Size {
     }
 }
 
-fn resize_terminal(
-    terminal: &mut Terminal,
-    session: &mut PtySession,
-    renderer: &Renderer,
-    size: PhysicalSize<u32>,
-) {
-    if size.width > 0 && size.height > 0 {
-        let (cols, rows) = content_grid(size, renderer.cell_size());
-        terminal.resize(cols, rows);
-        if let Err(error) = session.resize(cols as u16, rows as u16, size) {
-            eprintln!("Could not resize PTY: {error}");
-        }
-    }
-}
-
 fn apply_palette_outcome(
     outcome: PaletteOutcome,
     settings: &mut Settings,
     fonts: &[FontOption],
     renderer: &mut Renderer,
     terminal: &mut Terminal,
-    session: &mut PtySession,
     window: &winit::window::Window,
 ) {
     if outcome.settings_changed {
@@ -783,9 +999,7 @@ fn apply_palette_outcome(
         macos::apply_window_theme(window, settings.theme());
         terminal.set_scrollback_limit(settings.scrollback_limit);
         terminal.set_scroll_on_output(settings.scroll_on_output);
-        if renderer.apply_font_settings(settings, fonts, display_scale(window)) {
-            resize_terminal(terminal, session, renderer, window.inner_size());
-        }
+        renderer.apply_font_settings(settings, fonts, display_scale(window));
         if outcome.save_settings {
             settings.save();
         }
@@ -806,11 +1020,7 @@ fn apply_palette_outcome(
             }
             WindowCommand::ResizeToDefault => {
                 if !window.is_maximized() && window.fullscreen().is_none() {
-                    if let Some(applied) =
-                        window.request_inner_size(configured_window_size(settings))
-                    {
-                        resize_terminal(terminal, session, renderer, applied);
-                    }
+                    let _ = window.request_inner_size(configured_window_size(settings));
                 }
             }
         }
@@ -953,11 +1163,8 @@ fn is_command_palette_shortcut(
     key_without_modifiers: &Key,
     modifiers: ModifiersState,
 ) -> bool {
-    if cfg!(target_os = "macos")
-        && modifiers == ModifiersState::SUPER
-        && matches!(key_without_modifiers, Key::Character(value) if value == ",")
-    {
-        return true;
+    if MACOS {
+        return false;
     }
     if modifiers != APP_SHORTCUT_MODIFIER | ModifiersState::SHIFT {
         return false;
@@ -1376,7 +1583,7 @@ mod tests {
             key_bytes(&c, &c, Some("c"), ModifiersState::SUPER, false),
             None
         );
-        assert!(is_command_palette_shortcut(
+        assert!(!is_command_palette_shortcut(
             &comma,
             &comma,
             ModifiersState::SUPER
@@ -1595,6 +1802,7 @@ mod tests {
         ));
     }
 
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn command_palette_shortcut_matches_platform_modifier_with_shift_p() {
         let app_shift = APP_SHORTCUT_MODIFIER | ModifiersState::SHIFT;

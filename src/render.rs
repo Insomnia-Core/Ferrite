@@ -167,6 +167,42 @@ impl Renderer {
         )
     }
 
+    pub fn draw_workspace(
+        &mut self,
+        surface: &mut WindowSurface,
+        size: PhysicalSize<u32>,
+        frames: &[(crate::workspace::Rect, FrameContext<'_>, bool)],
+    ) -> Result<(), Box<dyn Error>> {
+        let theme = frames[0].1.settings.theme();
+        let mut scratch = Vec::new();
+        surface.draw(
+            size.width.max(1),
+            size.height.max(1),
+            |pixels, width, _height, _| {
+                pixels.fill(opaque(theme.border));
+                for (rect, frame, active) in frames {
+                    let (w, h) = (rect.width as usize, rect.height as usize);
+                    if w == 0 || h == 0 {
+                        continue;
+                    }
+                    scratch.resize(w * h, 0);
+                    let frame = FrameContext {
+                        size: rect.size(),
+                        ..*frame
+                    };
+                    self.render_frame(&mut scratch, w, h, false, &frame);
+                    if *active && frames.len() > 1 {
+                        scratch[..w].fill(opaque(theme.palette_accent));
+                    }
+                    for (row, source) in scratch.chunks_exact(w).enumerate() {
+                        let start = (row + rect.y as usize) * width + rect.x as usize;
+                        pixels[start..start + w].copy_from_slice(source);
+                    }
+                }
+            },
+        )
+    }
+
     pub fn render_frame(
         &mut self,
         pixels: &mut [u32],
