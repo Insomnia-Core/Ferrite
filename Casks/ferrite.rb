@@ -10,5 +10,7 @@ cask "ferrite" do
   desc "Rust-based terminal emulator"
   homepage "https://github.com/Insomnia-Core/Ferrite"
 
+  depends_on :macos
+
   app "Ferrite.app"
 end
